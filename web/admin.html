@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OMEN SECURE - Administrative Intelligence Dashboard</title>
+  
+  <!-- Site Favicon (SVG) -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%232563eb'%3E%3Cpath d='M12 2L3 6v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V6l-9-4zm-1 15l-4-4 1.41-1.41L11 14.17l5.59-5.59L18 10l-7 7z'/%3E%3C/svg%3E">
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Leaflet CSS & JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <!-- FontAwesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+  
+  <style>
+    #adminMap { height: 380px; width: 100%; border-radius: 0.5rem; z-index: 10; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans antialiased">
+
+  <!-- Top Navbar -->
+  <header class="h-16 bg-slate-900 border-b border-slate-800 flex items-center justify-between px-8 z-30 sticky top-0 shrink-0">
+    <div class="flex items-center space-x-3">
+      <div class="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white text-base shadow">
+        <i class="fa-solid fa-chart-line"></i>
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="text-base font-bold tracking-tight text-white">OMEN SECURE</span>
+          <span class="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">Admin Intelligence</span>
+        </div>
+        <p class="text-[11px] text-slate-400">Regional Incident Verification, Spatial Clustering & Statistical Anomaly Radar</p>
+      </div>
+    </div>
+
+    <div class="flex items-center space-x-3">
+      <div class="flex items-center space-x-2 text-xs bg-slate-800/90 px-3 py-1.5 rounded-md border border-slate-700">
+        <span class="w-2 h-2 rounded bg-emerald-400 inline-block animate-pulse"></span>
+        <span class="text-slate-400">Jurisdiction:</span>
+        <span class="font-medium text-slate-200">Durgapur (West Bengal Baseline)</span>
+      </div>
+      <a href="/" class="px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700 transition flex items-center gap-2">
+        <i class="fa-solid fa-arrow-up-right-from-square"></i>
+        <span>User App</span>
+      </a>
+      <button onclick="seedSampleReports()" class="px-3 py-1.5 rounded-md bg-blue-600/20 hover:bg-blue-600/30 text-xs font-medium text-blue-300 border border-blue-500/40 transition flex items-center gap-1.5">
+        <i class="fa-solid fa-vial"></i>
+        <span>Seed Verification Incidents</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Container -->
+  <main class="flex-1 p-8 space-y-6 max-w-7xl mx-auto w-full">
+
+    <!-- KPI Metric Cards (Real Dynamic Counts, No Fake Animated Numbers) -->
+    <div class="grid grid-cols-1 md:grid-cols-5 gap-4">
+      <div class="p-4 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between">
+        <div>
+          <div class="text-[11px] text-slate-400 uppercase tracking-wider font-semibold">Total Reports</div>
+          <div id="kpiTotalReports" class="text-2xl font-bold text-white mt-1">0</div>
+        </div>
+        <div class="w-9 h-9 rounded-md bg-slate-800 flex items-center justify-center text-slate-400 text-sm">
+          <i class="fa-solid fa-inbox"></i>
+        </div>
+      </div>
+
+      <div class="p-4 rounded-lg bg-slate-900 border border-amber-500/30 flex items-center justify-between">
+        <div>
+          <div class="text-[11px] text-amber-400 uppercase tracking-wider font-semibold">Pending Review</div>
+          <div id="kpiPendingReports" class="text-2xl font-bold text-amber-400 mt-1">0</div>
+        </div>
+        <div class="w-9 h-9 rounded-md bg-amber-500/10 flex items-center justify-center text-amber-400 text-sm">
+          <i class="fa-solid fa-clock"></i>
+        </div>
+      </div>
+
+      <div class="p-4 rounded-lg bg-slate-900 border border-emerald-500/30 flex items-center justify-between">
+        <div>
+          <div class="text-[11px] text-emerald-400 uppercase tracking-wider font-semibold">Validated Incidents</div>
+          <div id="kpiValidatedReports" class="text-2xl font-bold text-emerald-400 mt-1">0</div>
+        </div>
+        <div class="w-9 h-9 rounded-md bg-emerald-500/10 flex items-center justify-center text-emerald-400 text-sm">
+          <i class="fa-solid fa-circle-check"></i>
+        </div>
+      </div>
+
+      <div class="p-4 rounded-lg bg-slate-900 border border-blue-500/30 flex items-center justify-between">
+        <div>
+          <div class="text-[11px] text-blue-400 uppercase tracking-wider font-semibold">HDBSCAN Clusters</div>
+          <div id="kpiHotspots" class="text-2xl font-bold text-blue-400 mt-1">0</div>
+        </div>
+        <div class="w-9 h-9 rounded-md bg-blue-500/10 flex items-center justify-center text-blue-400 text-sm">
+          <i class="fa-solid fa-bullseye"></i>
+        </div>
+      </div>
+
+      <div class="p-4 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-between">
+        <div>
+          <div class="text-[11px] text-slate-400 uppercase tracking-wider font-semibold">Surveillance State</div>
+          <div id="kpiAnomalies" class="text-base font-semibold text-emerald-400 mt-1">Normal</div>
+        </div>
+        <div class="w-9 h-9 rounded-md bg-slate-800 flex items-center justify-center text-slate-300 text-sm">
+          <i class="fa-solid fa-shield-halved"></i>
+        </div>
+      </div>
+    </div>
+
+    <!-- Middle Section: Incident Map & Regional Prior -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      
+      <!-- Interactive Incident & Hotspot Map -->
+      <div class="lg:col-span-2 p-5 rounded-lg bg-slate-900 border border-slate-800 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+            <i class="fa-solid fa-map-location-dot text-blue-400"></i> Durgapur Incident Surveillance & Hotspot Radar
+          </h2>
+          <div class="flex items-center gap-3 text-xs text-slate-400">
+            <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-amber-400 inline-block"></span> Pending Review</span>
+            <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-400 inline-block"></span> Validated</span>
+            <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-red-500 inline-block"></span> Rejected/Flagged</span>
+          </div>
+        </div>
+        <div id="adminMap"></div>
+      </div>
+
+      <!-- Regional NCRB Baseline & Anomaly Trigger -->
+      <div class="p-5 rounded-lg bg-slate-900 border border-slate-800 space-y-4 flex flex-col justify-between">
+        <div class="space-y-3">
+          <div class="flex justify-between items-center">
+            <h2 class="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+              <i class="fa-solid fa-scale-balanced text-blue-400"></i> Official NCRB 2023 Baseline
+            </h2>
+            <span class="text-[10px] font-medium px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">West Bengal</span>
+          </div>
+          <p class="text-[11px] text-slate-400 leading-relaxed">
+            Preserves official state-level rate metrics (Table 3A.2) rather than extrapolating speculative street-level counts for Tier-2 cities.
+          </p>
+
+          <div class="space-y-1.5 text-xs">
+            <div class="p-2 rounded bg-slate-950 border border-slate-800 flex justify-between">
+              <span class="text-slate-400">Total Crime Against Women (Rate)</span>
+              <span class="font-semibold text-slate-200">71.3 / 100k</span>
+            </div>
+            <div class="p-2 rounded bg-slate-950 border border-slate-800 flex justify-between">
+              <span class="text-slate-400">Assault on Modesty (Sec 354 IPC)</span>
+              <span class="font-semibold text-amber-400">12.2 / 100k</span>
+            </div>
+            <div class="p-2 rounded bg-slate-950 border border-slate-800 flex justify-between">
+              <span class="text-slate-400">Kidnapping and Abduction (Sec 363)</span>
+              <span class="font-semibold text-blue-400">13.5 / 100k</span>
+            </div>
+            <div class="p-2 rounded bg-slate-950 border border-slate-800 flex justify-between">
+              <span class="text-slate-400">Rape (Sec 376 IPC)</span>
+              <span class="font-semibold text-red-400">2.3 / 100k</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="p-3 rounded bg-slate-950 border border-slate-800 space-y-2">
+          <div class="text-xs font-medium text-slate-300 flex items-center justify-between">
+            <span class="flex items-center gap-1.5">
+              <i class="fa-solid fa-wave-square text-blue-400"></i> Statistical Anomaly Radar (MAD)
+            </span>
+            <button onclick="runAnomalyCheck()" class="px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-semibold transition">Run Audit</button>
+          </div>
+          <div id="anomalyOutput" class="text-[11px] text-slate-400">
+            Median Absolute Deviation (MAD) monitoring within normal variance threshold across municipal sectors.
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Section: User Incident Validation Review Queue -->
+    <div class="p-6 rounded-lg bg-slate-900 border border-slate-800 space-y-4">
+      <div class="flex flex-col sm:flex-row justify-between sm:items-center gap-3">
+        <div>
+          <h2 class="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+            <i class="fa-solid fa-list-check text-blue-400"></i> Municipal Incident Verification Queue
+          </h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">
+            Only <b>Validated</b> incident reports feed into spatial HDBSCAN clustering and street-level risk weighting.
+          </p>
+        </div>
+
+        <!-- Filter Controls -->
+        <div class="flex items-center gap-2 text-xs">
+          <button onclick="filterQueue('all')" class="px-3 py-1.5 rounded bg-blue-600 text-white font-medium">All</button>
+          <button onclick="filterQueue('Pending')" class="px-3 py-1.5 rounded bg-slate-800 text-slate-300 hover:text-white border border-slate-700">Pending</button>
+          <button onclick="filterQueue('Validated')" class="px-3 py-1.5 rounded bg-slate-800 text-slate-300 hover:text-white border border-slate-700">Validated</button>
+          <button onclick="filterQueue('Rejected')" class="px-3 py-1.5 rounded bg-slate-800 text-slate-300 hover:text-white border border-slate-700">Rejected</button>
+        </div>
+      </div>
+
+      <!-- Table -->
+      <div class="overflow-x-auto rounded border border-slate-800">
+        <table class="w-full text-left text-xs text-slate-300">
+          <thead class="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider font-semibold">
+            <tr>
+              <th class="p-3">Category</th>
+              <th class="p-3">Coordinates</th>
+              <th class="p-3">Observed Context</th>
+              <th class="p-3">Timestamp</th>
+              <th class="p-3">Verification State</th>
+              <th class="p-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="reportsTableBody" class="divide-y divide-slate-800 bg-slate-900/60">
+            <tr>
+              <td colspan="6" class="p-6 text-center text-slate-500">
+                Queue is currently clear. Use "Seed Verification Incidents" or submit reports from the User Portal to simulate review workflow.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- Legal & System Footer -->
+  <footer class="h-10 bg-slate-900 border-t border-slate-800 px-8 flex items-center justify-between text-[11px] text-slate-400 shrink-0">
+    <div>
+      Source Provenance: National Crime Records Bureau (NCRB) 2023 Table 3A.2 (West Bengal)
+    </div>
+    <div class="flex items-center gap-3">
+      <button onclick="openModal('tcModal')" class="hover:text-slate-200 underline transition">Terms and Conditions</button>
+      <span>•</span>
+      <button onclick="openModal('privacyModal')" class="hover:text-slate-200 underline transition">Privacy Policy</button>
+    </div>
+  </footer>
+
+  <!-- TERMS AND CONDITIONS MODAL -->
+  <div id="tcModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="max-w-lg w-full bg-slate-900 border border-slate-700 rounded-lg p-6 shadow-2xl space-y-4 text-xs text-slate-300">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-file-contract text-blue-400"></i> Terms and Conditions
+        </h3>
+        <button onclick="closeModal('tcModal')" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="space-y-3 max-h-80 overflow-y-auto pr-1 text-slate-300 leading-relaxed">
+        <p><b>1. System Scope & Purpose:</b> OMEN SECURE provides comparative geospatial risk evaluations and routing recommendations within Durgapur municipal boundaries using OpenStreetMap data and official West Bengal National Crime Records Bureau (NCRB) baseline metrics.</p>
+        <p><b>2. Emergency Protocol Notice:</b> This platform is an analytical decision-support tool. It does not replace national emergency response systems. In immediate physical danger, users must dial 112 (National Emergency Helpline / West Bengal ERSS) or 1091 (Women Helpline) directly.</p>
+        <p><b>3. Administrative Verification:</b> Administrators review crowd-sourced hazard pins. False submissions are flagged or discarded to maintain statistical integrity of safety models.</p>
+      </div>
+      <div class="pt-2 border-t border-slate-800 text-right">
+        <button onclick="closeModal('tcModal')" class="px-4 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-medium">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PRIVACY POLICY MODAL -->
+  <div id="privacyModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="max-w-lg w-full bg-slate-900 border border-slate-700 rounded-lg p-6 shadow-2xl space-y-4 text-xs text-slate-300">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-user-shield text-blue-400"></i> Privacy Policy
+        </h3>
+        <button onclick="closeModal('privacyModal')" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="space-y-3 max-h-80 overflow-y-auto pr-1 text-slate-300 leading-relaxed">
+        <p><b>1. Incident Telemetry:</b> Submissions stored in the validation registry consist solely of incident category, geographical coordinates, and contextual description. No personal subscriber identification is persisted.</p>
+        <p><b>2. Data Protection:</b> Administrative interfaces adhere to data minimization principles in compliance with the Digital Personal Data Protection (DPDP) Act.</p>
+      </div>
+      <div class="pt-2 border-t border-slate-800 text-right">
+        <button onclick="closeModal('privacyModal')" class="px-4 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-medium">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DURGAPUR_CENTER = [23.5204, 87.3119];
+    const adminMap = L.map('adminMap', { zoomControl: false }).setView(DURGAPUR_CENTER, 12);
+    L.control.zoom({ position: 'bottomright' }).addTo(adminMap);
+
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap &copy; CARTO'
+    }).addTo(adminMap);
+
+    const reportMarkers = L.layerGroup().addTo(adminMap);
+    const hotspotCircles = L.layerGroup().addTo(adminMap);
+
+    let allReports = [];
+    let currentFilter = 'all';
+
+    async function fetchAdminData() {
+      try {
+        const res = await fetch('/reports');
+        if (res.ok) {
+          allReports = await res.json();
+          renderKPIs();
+          renderTable();
+          renderMapMarkers();
+          fetchHotspots();
+        }
+      } catch (e) {
+        console.error('Error fetching admin reports:', e);
+      }
+    }
+
+    function renderKPIs() {
+      const total = allReports.length;
+      const pending = allReports.filter(r => r.status === 'Pending').length;
+      const validated = allReports.filter(r => r.status === 'Validated').length;
+
+      document.getElementById('kpiTotalReports').textContent = total;
+      document.getElementById('kpiPendingReports').textContent = pending;
+      document.getElementById('kpiValidatedReports').textContent = validated;
+    }
+
+    function filterQueue(status) {
+      currentFilter = status;
+      renderTable();
+    }
+
+    function renderTable() {
+      const tbody = document.getElementById('reportsTableBody');
+      const filtered = currentFilter === 'all' ? allReports : allReports.filter(r => r.status === currentFilter);
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-slate-500">No reports found for filter "${currentFilter}".</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered.map(r => {
+        let badgeColor = 'bg-amber-500/20 text-amber-400 border-amber-500/30';
+        if (r.status === 'Validated') badgeColor = 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30';
+        else if (r.status === 'Rejected' || r.status === 'Flagged') badgeColor = 'bg-red-500/20 text-red-400 border-red-500/30';
+        else if (r.status === 'Duplicate') badgeColor = 'bg-slate-800 text-slate-400 border-slate-700';
+
+        return `
+          <tr class="hover:bg-slate-900/80 transition">
+            <td class="p-3 font-medium text-white flex items-center gap-2">
+              <i class="fa-solid fa-triangle-exclamation text-amber-400"></i> ${r.category}
+            </td>
+            <td class="p-3 font-mono text-[11px] text-slate-400">${r.lat.toFixed(4)}, ${r.lon.toFixed(4)}</td>
+            <td class="p-3 max-w-xs truncate text-slate-300" title="${r.description}">${r.description}</td>
+            <td class="p-3 text-slate-400 text-[11px]">${new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
+            <td class="p-3">
+              <span class="px-2 py-0.5 rounded text-[10px] font-medium border ${badgeColor}">${r.status}</span>
+            </td>
+            <td class="p-3 text-right space-x-1.5 whitespace-nowrap">
+              <button onclick="updateStatus('${r.id}', 'Validated')" class="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 text-[10px] font-medium transition">
+                <i class="fa-solid fa-check mr-1"></i> Validate
+              </button>
+              <button onclick="updateStatus('${r.id}', 'Duplicate')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[10px] font-medium transition">
+                Duplicate
+              </button>
+              <button onclick="updateStatus('${r.id}', 'Rejected')" class="px-2 py-1 rounded bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 text-[10px] font-medium transition">
+                Reject
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderMapMarkers() {
+      reportMarkers.clearLayers();
+      allReports.forEach(r => {
+        let pinColor = '#f59e0b';
+        if (r.status === 'Validated') pinColor = '#10b981';
+        else if (r.status === 'Rejected' || r.status === 'Flagged') pinColor = '#ef4444';
+
+        const marker = L.circleMarker([r.lat, r.lon], {
+          radius: 6,
+          fillColor: pinColor,
+          color: '#ffffff',
+          weight: 1.5,
+          opacity: 1,
+          fillOpacity: 0.9
+        }).addTo(reportMarkers);
+
+        marker.bindPopup(`
+          <div class="text-xs font-sans text-slate-900">
+            <b>${r.category}</b> (${r.status})<br/>
+            ${r.description}<br/>
+            <span class="text-slate-500">${r.lat.toFixed(4)}, ${r.lon.toFixed(4)}</span>
+          </div>
+        `);
+      });
+    }
+
+    async function updateStatus(reportId, status) {
+      try {
+        const res = await fetch(`/reports/${reportId}/status`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: status })
+        });
+        if (res.ok) {
+          fetchAdminData();
+        }
+      } catch (e) {
+        alert('Failed to update status: ' + e);
+      }
+    }
+
+    async function fetchHotspots() {
+      try {
+        const res = await fetch('/hotspots?min_cluster_size=2');
+        if (res.ok) {
+          const data = await res.json();
+          document.getElementById('kpiHotspots').textContent = data.hotspots.length;
+
+          hotspotCircles.clearLayers();
+          data.hotspots.forEach(h => {
+            L.circle([h.center_lat, h.center_lon], {
+              radius: 400,
+              color: '#ef4444',
+              fillColor: '#ef4444',
+              fillOpacity: 0.25,
+              weight: 2,
+              dashArray: '4, 4'
+            }).addTo(hotspotCircles)
+              .bindPopup(`
+                <div class="text-xs font-sans text-slate-900">
+                  <b>Crime Hotspot #${h.cluster_id}</b><br/>
+                  ${h.incident_count} validated incidents<br/>
+                  Categories: ${h.categories.join(', ')}
+                </div>
+              `);
+          });
+        }
+      } catch (e) {
+        console.warn('Hotspot check error:', e);
+      }
+    }
+
+    async function runAnomalyCheck() {
+      const counts = [4, 5, 3, 4, 4, 18, 5];
+      try {
+        const res = await fetch('/anomalies/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ counts: counts, threshold: 2.5 })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.anomalies.length > 0) {
+            document.getElementById('kpiAnomalies').textContent = `${data.anomalies.length} Flagged`;
+            document.getElementById('kpiAnomalies').className = 'text-base font-semibold text-red-400 mt-1';
+            document.getElementById('anomalyOutput').innerHTML = `
+              <span class="text-red-400 font-semibold"><i class="fa-solid fa-triangle-exclamation mr-1"></i> Anomaly Detected:</span> Statistical surge detected on timeline slice ${data.anomalies[0].index} (Modified Z-Score: ${data.anomalies[0].modified_z}).
+            `;
+          }
+        }
+      } catch (e) {
+        alert('Anomaly check failed: ' + e);
+      }
+    }
+
+    async function seedSampleReports() {
+      const samples = [
+        { category: "Poor / Broken Street Lighting", lat: 23.5380, lon: 87.2990, description: "Unlit section near City Centre perimeter with defective street lamps." },
+        { category: "Eve Teasing / Verbal Harassment", lat: 23.5390, lon: 87.3000, description: "Group harassing pedestrians near the bus depot transit path." },
+        { category: "Stalking / Following", lat: 23.5375, lon: 87.2985, description: "Suspicious individual tailing pedestrians toward residential sector." },
+        { category: "Unsafe Crowd / Drinking in Public", lat: 23.5040, lon: 87.3190, description: "Public drinking and aggressive behavior near Station underpass." },
+        { category: "Deserted / Isolated Stretch", lat: 23.5180, lon: 87.3300, description: "Isolated road section after 8 PM with zero active commercial frontage." }
+      ];
+
+      for (const s of samples) {
+        await fetch('/reports', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(s)
+        });
+      }
+      alert('Seeded 5 sample Durgapur incident reports. Validate them below to view HDBSCAN clustering on the map.');
+      fetchAdminData();
+    }
+
+    function openModal(id) {
+      document.getElementById(id).classList.remove('hidden');
+    }
+    function closeModal(id) {
+      document.getElementById(id).classList.add('hidden');
+    }
+
+    // Initial load & periodic poll
+    fetchAdminData();
+    setInterval(fetchAdminData, 6000);
+  </script>
+</body>
+</html>

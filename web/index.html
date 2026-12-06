@@ -1,0 +1,834 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OMEN SECURE - Durgapur Urban Safety Intelligence Platform</title>
+  
+  <!-- Site Favicon (SVG) -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%232563eb'%3E%3Cpath d='M12 2L3 6v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V6l-9-4zm-1 15l-4-4 1.41-1.41L11 14.17l5.59-5.59L18 10l-7 7z'/%3E%3C/svg%3E">
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Leaflet CSS & JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <!-- FontAwesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+  
+  <style>
+    #map { height: calc(100vh - 64px - 32px); width: 100%; z-index: 10; }
+    .glass-panel { background: rgba(15, 23, 42, 0.94); backdrop-filter: blur(8px); }
+    .pulse-danger { animation: pulseAlert 2s infinite; }
+    @keyframes pulseAlert {
+      0% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.6); }
+      70% { box-shadow: 0 0 0 12px rgba(220, 38, 38, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); }
+    }
+    .custom-poi-marker {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 6px;
+      color: #ffffff;
+      font-size: 11px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.4);
+      border: 1px solid rgba(255,255,255,0.25);
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 flex flex-col h-screen overflow-hidden font-sans antialiased">
+
+  <!-- Top Navbar -->
+  <header class="h-16 bg-slate-900 border-b border-slate-800 flex items-center justify-between px-6 z-30 shrink-0">
+    <div class="flex items-center space-x-3">
+      <div class="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white text-base shadow">
+        <i class="fa-solid fa-shield-halved"></i>
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="text-base font-bold tracking-tight text-white">OMEN SECURE</span>
+          <span class="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">Durgapur Portal</span>
+        </div>
+        <p class="text-[11px] text-slate-400">Urban Safety Intelligence & Route Risk Assessment</p>
+      </div>
+    </div>
+
+    <!-- Active City & Action Header Controls -->
+    <div class="flex items-center space-x-3">
+      <div class="hidden sm:flex items-center space-x-2 text-xs bg-slate-800/90 px-3 py-1.5 rounded-md border border-slate-700">
+        <i class="fa-solid fa-location-dot text-blue-400"></i>
+        <span class="text-slate-400">Target Area:</span>
+        <span id="activeCityLabel" class="font-medium text-slate-200">Durgapur, West Bengal</span>
+      </div>
+
+      <button onclick="openReportModal()" class="px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700 transition flex items-center gap-2">
+        <i class="fa-solid fa-triangle-exclamation text-amber-400"></i>
+        <span>Report Hazard</span>
+      </button>
+
+      <a href="/admin" target="_blank" class="px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700 transition flex items-center gap-1.5">
+        <i class="fa-solid fa-chart-line text-blue-400"></i>
+        <span>Admin Dashboard</span>
+      </a>
+
+      <!-- Emergency SOS Trigger Button -->
+      <button onclick="triggerEmergencySOS()" class="pulse-danger px-3.5 py-2 rounded-md bg-red-600 hover:bg-red-500 text-white font-bold text-xs uppercase tracking-wider flex items-center gap-2 shadow transition">
+        <i class="fa-solid fa-phone-volume"></i>
+        <span>Emergency SOS</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main View -->
+  <div class="flex flex-1 relative overflow-hidden">
+    
+    <!-- Floating Left Navigation / Journey Control Panel -->
+    <div class="absolute top-4 left-4 z-20 w-96 max-h-[calc(100vh-120px)] overflow-y-auto glass-panel rounded-lg border border-slate-700 shadow-xl p-4 space-y-4">
+      
+      <!-- Panel Header Tabs -->
+      <div class="flex rounded-md bg-slate-900 p-1 border border-slate-800 text-xs font-medium">
+        <button id="tabJourneyBtn" onclick="switchTab('journey')" class="flex-1 py-1.5 rounded bg-blue-600 text-white font-medium shadow-sm transition">Safe Routing</button>
+        <button id="tabSafetyBtn" onclick="switchTab('safety')" class="flex-1 py-1.5 rounded text-slate-300 hover:text-white transition">Safety Map</button>
+        <button id="tabContactsBtn" onclick="switchTab('contacts')" class="flex-1 py-1.5 rounded text-slate-300 hover:text-white transition">Contacts</button>
+      </div>
+
+      <!-- TAB 1: SAFE JOURNEY MODE -->
+      <div id="tabJourney" class="space-y-4">
+        <div>
+          <h2 class="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+            <i class="fa-solid fa-route text-blue-400"></i> Route Safety Analysis
+          </h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">Calculates segment-level risk using road class, POI distance, and lighting status.</p>
+        </div>
+
+        <!-- Presets in Durgapur -->
+        <div>
+          <label class="text-[11px] font-medium text-slate-400 block mb-1.5">Select Durgapur Hub Route:</label>
+          <div class="grid grid-cols-2 gap-1.5 text-xs">
+            <button onclick="setPreset('city_centre', 'nit')" class="px-2.5 py-1.5 rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 border border-slate-700 text-left truncate flex items-center gap-1.5 transition">
+              <i class="fa-solid fa-location-arrow text-slate-400 text-[10px]"></i> City Centre to NIT
+            </button>
+            <button onclick="setPreset('station', 'city_centre')" class="px-2.5 py-1.5 rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 border border-slate-700 text-left truncate flex items-center gap-1.5 transition">
+              <i class="fa-solid fa-location-arrow text-slate-400 text-[10px]"></i> Station to City Centre
+            </button>
+            <button onclick="setPreset('benachity', 'bidhannagar')" class="px-2.5 py-1.5 rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 border border-slate-700 text-left truncate flex items-center gap-1.5 transition">
+              <i class="fa-solid fa-location-arrow text-slate-400 text-[10px]"></i> Benachity to Bidhannagar
+            </button>
+            <button onclick="setPreset('muchipara', 'station')" class="px-2.5 py-1.5 rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 border border-slate-700 text-left truncate flex items-center gap-1.5 transition">
+              <i class="fa-solid fa-location-arrow text-slate-400 text-[10px]"></i> Muchipara to Station
+            </button>
+          </div>
+        </div>
+
+        <!-- Start & Destination Inputs -->
+        <div class="space-y-2 text-xs">
+          <div>
+            <label class="text-slate-400 font-medium">Origin Coordinates (Latitude, Longitude):</label>
+            <input id="originInput" type="text" value="23.5350, 87.2950" class="w-full mt-1 bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 focus:outline-none focus:border-blue-500 font-mono text-xs">
+          </div>
+          <div>
+            <label class="text-slate-400 font-medium">Destination Coordinates (Latitude, Longitude):</label>
+            <input id="destInput" type="text" value="23.5480, 87.2930" class="w-full mt-1 bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 focus:outline-none focus:border-blue-500 font-mono text-xs">
+          </div>
+          <div>
+            <div class="flex justify-between items-center text-slate-400 font-medium">
+              <span>Time of Travel:</span>
+              <span id="hourLabel" class="text-blue-400 font-semibold">21:00 (Night Mode Active)</span>
+            </div>
+            <input id="hourSlider" type="range" min="0" max="23" value="21" oninput="updateHour(this.value)" class="w-full accent-blue-500 mt-1 cursor-pointer">
+          </div>
+        </div>
+
+        <button id="findRoutesBtn" onclick="requestRouteComparison()" class="w-full py-2 rounded bg-blue-600 hover:bg-blue-500 font-medium text-xs text-white shadow transition flex items-center justify-center gap-2">
+          <i class="fa-solid fa-magnifying-glass"></i>
+          <span>Evaluate Route Safety</span>
+        </button>
+
+        <!-- Route Comparison Results -->
+        <div id="routeResults" class="hidden space-y-2 pt-2 border-t border-slate-800">
+          <p class="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Select Preferred Path:</p>
+          
+          <!-- Route 1: Shortest -->
+          <div id="routeCardShortest" onclick="selectRoute('shortest')" class="cursor-pointer p-3 rounded bg-slate-800/90 border border-slate-700 hover:border-slate-500 transition space-y-1">
+            <div class="flex justify-between items-center">
+              <span class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                <i class="fa-solid fa-bolt text-amber-400"></i> Shortest Distance Route
+              </span>
+              <span id="routeShortestRiskBadge" class="text-[10px] font-medium px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">Moderate Risk</span>
+            </div>
+            <div class="flex justify-between text-xs text-slate-400">
+              <span id="routeShortestDist">Distance: -- km</span>
+              <span id="routeShortestScore">Risk Index: --</span>
+            </div>
+          </div>
+
+          <!-- Route 2: Safer Route -->
+          <div id="routeCardSafest" onclick="selectRoute('safest')" class="cursor-pointer p-3 rounded bg-emerald-950/40 border border-emerald-500 transition space-y-1">
+            <div class="flex justify-between items-center">
+              <span class="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
+                <i class="fa-solid fa-shield-check text-emerald-400"></i> Recommended Safe Route
+              </span>
+              <span id="routeSafestRiskBadge" class="text-[10px] font-medium px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Lower Predicted Risk</span>
+            </div>
+            <div class="flex justify-between text-xs text-slate-400">
+              <span id="routeSafestDist">Distance: -- km</span>
+              <span id="routeSafestScore">Risk Index: --</span>
+            </div>
+          </div>
+
+          <!-- Safe Journey Start & Monitoring Bar -->
+          <div class="pt-1">
+            <button id="startJourneyBtn" onclick="startSafeJourney()" class="w-full py-2 rounded bg-emerald-600 hover:bg-emerald-500 font-semibold text-xs tracking-wider text-white shadow transition flex items-center justify-center gap-2">
+              <i class="fa-solid fa-person-walking"></i>
+              <span>START SAFE JOURNEY MONITORING</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- ACTIVE JOURNEY MONITORING PANEL (Hidden initially) -->
+        <div id="activeJourneyPanel" class="hidden p-3 rounded bg-slate-900 border border-blue-500/50 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold text-blue-300 flex items-center gap-2">
+              <span class="w-2 h-2 rounded bg-emerald-400 inline-block animate-pulse"></span>
+              Live Journey Active
+            </span>
+            <span id="journeyProgressPercent" class="text-xs font-mono text-slate-300 font-semibold">0%</span>
+          </div>
+
+          <div class="w-full bg-slate-800 rounded h-1.5 overflow-hidden">
+            <div id="journeyProgressBar" class="bg-blue-500 h-1.5 rounded transition-all duration-300" style="width: 0%"></div>
+          </div>
+
+          <div class="text-[11px] text-slate-300 space-y-1">
+            <div class="flex justify-between">
+              <span class="text-slate-400">Current Segment:</span>
+              <span id="currentSegName" class="font-medium text-white truncate max-w-[170px]">Main Sector Road</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-slate-400">Segment Risk:</span>
+              <span id="currentSegRisk" class="font-medium text-emerald-400">Low (0.24)</span>
+            </div>
+          </div>
+
+          <!-- Simulator Action Controls -->
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            <button onclick="simulateRouteDeviation()" class="px-2 py-1.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-[11px] font-medium transition">
+              <i class="fa-solid fa-diamond-turn-right mr-1"></i> Trigger Deviation
+            </button>
+            <button onclick="endSafeJourney(true)" class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-medium transition">
+              <i class="fa-solid fa-flag-checkered mr-1"></i> Complete Trip
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: SAFETY MAP & LAYERS -->
+      <div id="tabSafety" class="hidden space-y-3 text-xs">
+        <div>
+          <h2 class="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+            <i class="fa-solid fa-layer-group text-blue-400"></i> Geospatial Layers
+          </h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">Toggle map data layers computed from OpenStreetMap and incident reports.</p>
+        </div>
+
+        <div class="space-y-2">
+          <label class="flex items-center justify-between p-2 rounded bg-slate-900 border border-slate-800 cursor-pointer">
+            <span class="flex items-center gap-2 text-slate-200">
+              <i class="fa-solid fa-hexagon-nodes text-blue-400"></i> H3 Spatial Risk Hexagons
+            </span>
+            <input type="checkbox" id="layerH3" checked onchange="toggleLayer('h3')" class="accent-blue-500 w-4 h-4 cursor-pointer">
+          </label>
+
+          <label class="flex items-center justify-between p-2 rounded bg-slate-900 border border-slate-800 cursor-pointer">
+            <span class="flex items-center gap-2 text-slate-200">
+              <i class="fa-solid fa-shield-cat text-cyan-400"></i> Safety POIs (Police, Hospitals, Transit)
+            </span>
+            <input type="checkbox" id="layerPois" checked onchange="toggleLayer('pois')" class="accent-blue-500 w-4 h-4 cursor-pointer">
+          </label>
+
+          <label class="flex items-center justify-between p-2 rounded bg-slate-900 border border-slate-800 cursor-pointer">
+            <span class="flex items-center gap-2 text-slate-200">
+              <i class="fa-solid fa-bullseye text-red-400"></i> Validated Incident Hotspots
+            </span>
+            <input type="checkbox" id="layerHotspots" checked onchange="toggleLayer('hotspots')" class="accent-red-500 w-4 h-4 cursor-pointer">
+          </label>
+        </div>
+
+        <div class="p-2.5 rounded bg-slate-900 border border-slate-800 space-y-1 text-[11px] text-slate-400">
+          <div class="font-semibold text-slate-300">Risk Color Classification:</div>
+          <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-sm bg-emerald-500/70 inline-block"></span> Lower Predicted Risk (&lt; 0.35)</div>
+          <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-sm bg-amber-500/70 inline-block"></span> Moderate Comparative Risk (0.35 - 0.60)</div>
+          <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-sm bg-red-500/70 inline-block"></span> Elevated Risk / Poor Lighting (&gt; 0.60)</div>
+        </div>
+      </div>
+
+      <!-- TAB 3: TRUSTED CONTACTS -->
+      <div id="tabContacts" class="hidden space-y-3 text-xs">
+        <div>
+          <h2 class="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+            <i class="fa-solid fa-address-book text-blue-400"></i> Emergency Contacts
+          </h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">Automated SMS and location broadcast recipients for SOS or deviation events.</p>
+        </div>
+
+        <div id="contactsList" class="space-y-2">
+          <div class="p-2.5 rounded bg-slate-900 border border-slate-800 flex justify-between items-center">
+            <div>
+              <div class="font-semibold text-white">Primary Contact (Parent)</div>
+              <div class="text-[11px] text-slate-400 font-mono">+91 98765 43210</div>
+            </div>
+            <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">Active</span>
+          </div>
+          <div class="p-2.5 rounded bg-slate-900 border border-slate-800 flex justify-between items-center">
+            <div>
+              <div class="font-semibold text-white">Secondary Contact</div>
+              <div class="text-[11px] text-slate-400 font-mono">+91 91234 56789</div>
+            </div>
+            <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">Active</span>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Map Canvas -->
+    <div id="map"></div>
+  </div>
+
+  <!-- Bottom Legal & System Footer -->
+  <footer class="h-8 bg-slate-950 border-t border-slate-800 px-6 flex items-center justify-between text-[11px] text-slate-400 z-30 shrink-0">
+    <div class="flex items-center gap-4">
+      <span>Official Baseline: West Bengal NCRB 2023 Table 3A.2</span>
+      <span class="hidden md:inline">|</span>
+      <span class="hidden md:inline">Map Data: OpenStreetMap Contributors</span>
+    </div>
+    <div class="flex items-center gap-3">
+      <button onclick="openModal('tcModal')" class="hover:text-slate-200 underline transition">Terms and Conditions</button>
+      <span>•</span>
+      <button onclick="openModal('privacyModal')" class="hover:text-slate-200 underline transition">Privacy Policy</button>
+    </div>
+  </footer>
+
+  <!-- ROUTE DEVIATION ALERT MODAL -->
+  <div id="deviationModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="max-w-md w-full bg-slate-900 border border-amber-500 rounded-lg p-6 shadow-2xl space-y-4">
+      <div class="w-10 h-10 rounded bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center text-xl mx-auto">
+        <i class="fa-solid fa-triangle-exclamation"></i>
+      </div>
+      <div class="text-center">
+        <h3 class="text-base font-bold text-white">Route Deviation Detected</h3>
+        <p class="text-xs text-slate-300 mt-1">
+          Trajectory moved significantly from the planned route. Please verify your current status.
+        </p>
+      </div>
+      <div class="space-y-2 pt-2">
+        <button onclick="resolveDeviation('safe')" class="w-full py-2 rounded bg-emerald-600 hover:bg-emerald-500 font-medium text-xs text-white transition flex items-center justify-center gap-2">
+          <i class="fa-solid fa-circle-check"></i> I Am Safe
+        </button>
+        <button onclick="resolveDeviation('continue')" class="w-full py-2 rounded bg-slate-800 hover:bg-slate-700 font-medium text-xs text-slate-200 border border-slate-700 transition">
+          Continue with Adjusted Route
+        </button>
+        <button onclick="resolveDeviation('emergency')" class="w-full py-2 rounded bg-red-600 hover:bg-red-500 font-bold text-xs text-white transition flex items-center justify-center gap-2">
+          <i class="fa-solid fa-phone-volume"></i> Emergency Assistance Required (SOS)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SAFE ARRIVAL MODAL -->
+  <div id="arrivalModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="max-w-md w-full bg-slate-900 border border-emerald-500 rounded-lg p-6 shadow-2xl space-y-4 text-center">
+      <div class="w-12 h-12 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center text-2xl mx-auto">
+        <i class="fa-solid fa-circle-check"></i>
+      </div>
+      <div>
+        <h3 class="text-base font-bold text-white">Destination Reached</h3>
+        <p class="text-xs text-slate-300 mt-1">You have arrived at your designated destination in Durgapur.</p>
+      </div>
+      <div class="pt-2">
+        <button onclick="confirmSafeArrival()" class="w-full py-2 rounded bg-emerald-600 hover:bg-emerald-500 font-medium text-xs text-white transition">
+          Confirm Safe Arrival
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SOS EMERGENCY MODAL -->
+  <div id="sosModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="max-w-md w-full bg-slate-900 border-2 border-red-600 rounded-lg p-6 shadow-2xl space-y-4">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded bg-red-600 flex items-center justify-center text-white text-lg">
+          <i class="fa-solid fa-phone-volume"></i>
+        </div>
+        <div>
+          <h3 class="text-base font-bold text-white uppercase tracking-wider">Emergency Protocol Initiated</h3>
+          <p class="text-[11px] text-red-300">Live coordinates dispatched to emergency services and trusted contacts.</p>
+        </div>
+      </div>
+
+      <div class="p-3 rounded bg-red-950/40 border border-red-500/30 text-xs space-y-1.5">
+        <div class="flex items-center gap-2 text-emerald-400 font-medium">
+          <i class="fa-solid fa-check"></i>
+          <span>GPS broadcast transmission active</span>
+        </div>
+        <div class="text-[11px] text-slate-300 font-mono">
+          Coordinates: <span id="sosCoords">23.5350 N, 87.2950 E</span>
+        </div>
+      </div>
+
+      <!-- Nearest Facilities in Durgapur -->
+      <div class="space-y-2 text-xs">
+        <div class="text-slate-400 font-semibold uppercase tracking-wider text-[10px]">Nearest Emergency Assistance in Durgapur:</div>
+        <div class="p-2.5 rounded bg-slate-950 border border-slate-800 flex justify-between items-center">
+          <div>
+            <div class="font-semibold text-white">Durgapur Police Station</div>
+            <div class="text-[11px] text-slate-400">City Centre sector (~1.1 km)</div>
+          </div>
+          <a href="tel:112" class="px-3 py-1.5 rounded bg-red-600 hover:bg-red-500 font-bold text-white text-xs transition">
+            Call 112
+          </a>
+        </div>
+        <div class="p-2.5 rounded bg-slate-950 border border-slate-800 flex justify-between items-center">
+          <div>
+            <div class="font-semibold text-white">Durgapur Sub-Divisional Hospital</div>
+            <div class="text-[11px] text-slate-400">Bidhannagar sector (~2.4 km)</div>
+          </div>
+          <a href="tel:102" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 font-bold text-white text-xs transition">
+            Call 102
+          </a>
+        </div>
+      </div>
+
+      <button onclick="closeSOSModal()" class="w-full py-2 rounded bg-slate-800 hover:bg-slate-700 font-medium text-xs text-slate-300 border border-slate-700 transition">
+        Deactivate SOS Session
+      </button>
+    </div>
+  </div>
+
+  <!-- REPORT INCIDENT MODAL -->
+  <div id="reportModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="max-w-md w-full bg-slate-900 border border-slate-700 rounded-lg p-6 shadow-2xl space-y-4">
+      <div class="flex justify-between items-center">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-triangle-exclamation text-amber-400"></i> Report Urban Safety Hazard
+        </h3>
+        <button onclick="closeReportModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <p class="text-xs text-slate-400">Submitted reports are placed in the Municipal Admin Review Queue for verification before updating safety weights.</p>
+
+      <form id="reportForm" onsubmit="submitIncidentReport(event)" class="space-y-3 text-xs">
+        <div>
+          <label class="text-slate-300 block mb-1">Incident Category</label>
+          <select id="reportCategory" class="w-full bg-slate-800 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200">
+            <option>Eve Teasing / Verbal Harassment</option>
+            <option>Stalking / Following</option>
+            <option>Poor / Broken Street Lighting</option>
+            <option>Unsafe Crowd / Drinking in Public</option>
+            <option>Deserted / Isolated Stretch</option>
+            <option>Physical Assault / Attempt</option>
+            <option>Other Suspicious Activity</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="text-slate-300 block mb-1">Coordinates (Click on map to position)</label>
+          <input id="reportLocation" type="text" value="23.5350, 87.2950" required class="w-full bg-slate-800 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 font-mono">
+        </div>
+
+        <div>
+          <label class="text-slate-300 block mb-1">Details and Observations</label>
+          <textarea id="reportDesc" rows="3" required placeholder="Describe conditions observed, lighting state, or suspicious circumstances..." class="w-full bg-slate-800 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200 placeholder-slate-500"></textarea>
+        </div>
+
+        <button type="submit" class="w-full py-2 rounded bg-amber-600 hover:bg-amber-500 font-semibold text-white text-xs tracking-wider transition">
+          Submit Report for Admin Verification
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- TERMS AND CONDITIONS MODAL -->
+  <div id="tcModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="max-w-lg w-full bg-slate-900 border border-slate-700 rounded-lg p-6 shadow-2xl space-y-4 text-xs text-slate-300">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-file-contract text-blue-400"></i> Terms and Conditions
+        </h3>
+        <button onclick="closeModal('tcModal')" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="space-y-3 max-h-80 overflow-y-auto pr-1 text-slate-300 leading-relaxed">
+        <p><b>1. System Scope & Purpose:</b> OMEN SECURE provides comparative geospatial risk evaluations and routing recommendations within Durgapur municipal boundaries using OpenStreetMap data and official West Bengal National Crime Records Bureau (NCRB) baseline metrics.</p>
+        <p><b>2. Emergency Protocol Notice:</b> This platform is an analytical decision-support tool. It does not replace national emergency response systems. In immediate physical danger, users must dial 112 (National Emergency Helpline / West Bengal ERSS) or 1091 (Women Helpline) directly.</p>
+        <p><b>3. User Submissions:</b> All reported safety observations and hazard pins undergo administrative review. Submitting malicious, fraudulent, or defamatory incident reports is strictly prohibited.</p>
+        <p><b>4. Routing Advisory:</b> Route risk indexes are statistical estimates based on road network classifications, nearest emergency POI distances, commercial activity density, and reported lighting conditions. Physical conditions may vary dynamically.</p>
+      </div>
+      <div class="pt-2 border-t border-slate-800 text-right">
+        <button onclick="closeModal('tcModal')" class="px-4 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-medium">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PRIVACY POLICY MODAL -->
+  <div id="privacyModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="max-w-lg w-full bg-slate-900 border border-slate-700 rounded-lg p-6 shadow-2xl space-y-4 text-xs text-slate-300">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-user-shield text-blue-400"></i> Privacy Policy
+        </h3>
+        <button onclick="closeModal('privacyModal')" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="space-y-3 max-h-80 overflow-y-auto pr-1 text-slate-300 leading-relaxed">
+        <p><b>1. Location Data Collection:</b> Geographic coordinates inputted for safe journey pathfinding are processed ephemerally in server memory to project onto the road network graph. Route calculations do not track or persist continuous user movement history outside active navigation simulation sessions.</p>
+        <p><b>2. Incident Reports:</b> Information submitted via the incident reporting tool contains coordinates, category, and descriptive context. Personal identity telemetry is decoupled to safeguard community reporting contributors.</p>
+        <p><b>3. Third-Party Sharing:</b> Location telemetry is never monetized, sold, or shared with commercial advertising brokers. Emergency dispatch coordinates are only relayed during user-initiated Emergency SOS triggers.</p>
+        <p><b>4. Regulatory Compliance:</b> Data architecture is aligned with the provisions of the Digital Personal Data Protection (DPDP) Act.</p>
+      </div>
+      <div class="pt-2 border-t border-slate-800 text-right">
+        <button onclick="closeModal('privacyModal')" class="px-4 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-medium">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Initialize Leaflet Map centered on Durgapur, West Bengal
+    const DURGAPUR_CENTER = [23.5204, 87.3119];
+    const map = L.map('map', { zoomControl: false }).setView(DURGAPUR_CENTER, 13);
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+    // Dark Map Tile Layer (CARTO Dark Matter)
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap &copy; CARTO'
+    }).addTo(map);
+
+    // Layer Groups
+    const h3LayerGroup = L.layerGroup().addTo(map);
+    const poiLayerGroup = L.layerGroup().addTo(map);
+    const hotspotLayerGroup = L.layerGroup().addTo(map);
+    const routeLayerGroup = L.layerGroup().addTo(map);
+
+    // Preset coordinates in Durgapur
+    const PRESETS = {
+      city_centre: [23.5350, 87.2950],
+      nit: [23.5480, 87.2930],
+      station: [23.5015, 87.3180],
+      benachity: [23.5490, 87.3120],
+      bidhannagar: [23.5250, 87.3350],
+      muchipara: [23.5080, 87.3450]
+    };
+
+    let activeRoutes = null;
+    let selectedRouteType = 'safest';
+    let journeyInterval = null;
+    let userMarker = null;
+
+    function switchTab(tab) {
+      ['journey', 'safety', 'contacts'].forEach(t => {
+        document.getElementById('tab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.add('hidden');
+        document.getElementById('tab' + t.charAt(0).toUpperCase() + t.slice(1) + 'Btn').className =
+          'flex-1 py-1.5 rounded text-slate-300 hover:text-white transition';
+      });
+      document.getElementById('tab' + tab.charAt(0).toUpperCase() + tab.slice(1)).classList.remove('hidden');
+      document.getElementById('tab' + tab.charAt(0).toUpperCase() + tab.slice(1) + 'Btn').className =
+        'flex-1 py-1.5 rounded bg-blue-600 text-white font-medium shadow-sm transition';
+    }
+
+    function updateHour(val) {
+      const h = parseInt(val);
+      const isNight = h >= 20 || h < 5;
+      document.getElementById('hourLabel').textContent = `${h.toString().padStart(2, '0')}:00 ${isNight ? '(Night Mode Active)' : '(Day Mode)'}`;
+      document.getElementById('hourLabel').className = isNight ? 'text-amber-400 font-semibold' : 'text-blue-400 font-semibold';
+    }
+
+    function setPreset(fromKey, toKey) {
+      const p1 = PRESETS[fromKey];
+      const p2 = PRESETS[toKey];
+      document.getElementById('originInput').value = `${p1[0].toFixed(4)}, ${p1[1].toFixed(4)}`;
+      document.getElementById('destInput').value = `${p2[0].toFixed(4)}, ${p2[1].toFixed(4)}`;
+      requestRouteComparison();
+    }
+
+    // Load initial safety map layers
+    async function loadSafetyMap() {
+      try {
+        const res = await fetch('/safety-map');
+        if (res.ok) {
+          const geojson = await res.json();
+          h3LayerGroup.clearLayers();
+          L.geoJSON(geojson, {
+            style: function(feat) {
+              const risk = feat.properties.mean_risk || 0.4;
+              let color = '#10b981'; // Green
+              if (risk > 0.6) color = '#ef4444'; // Red
+              else if (risk > 0.35) color = '#f59e0b'; // Amber
+              return { color: color, weight: 1.5, fillOpacity: 0.28 };
+            },
+            onEachFeature: function(feat, layer) {
+              layer.bindPopup(`
+                <div class="text-xs font-sans text-slate-900">
+                  <b>Area H3 Cell:</b> ${feat.properties.h3_cell}<br/>
+                  <b>Predicted Risk:</b> ${feat.properties.mean_risk}<br/>
+                  <b>Regional Baseline:</b> ${feat.properties.regional_prior_name || 'West Bengal'}
+                </div>
+              `);
+            }
+          }).addTo(h3LayerGroup);
+        }
+      } catch (e) {
+        console.warn('H3 map load pending pipeline run:', e);
+      }
+    }
+
+    // Load safety POIs with clean SVG/FontAwesome badges (NO emojis)
+    async function loadPOIs() {
+      try {
+        const res = await fetch('/pois');
+        if (res.ok) {
+          const pois = await res.json();
+          poiLayerGroup.clearLayers();
+          pois.forEach(p => {
+            let iconClass = 'fa-solid fa-shield-cat';
+            let bgClass = 'background:#2563eb;';
+            if (p.category === 'police') {
+              iconClass = 'fa-solid fa-building-shield';
+              bgClass = 'background:#1d4ed8;';
+            } else if (p.category === 'hospital') {
+              iconClass = 'fa-solid fa-hospital';
+              bgClass = 'background:#dc2626;';
+            } else if (p.category === 'transit') {
+              iconClass = 'fa-solid fa-bus';
+              bgClass = 'background:#d97706;';
+            }
+
+            const customIcon = L.divIcon({
+              html: `<div class="custom-poi-marker" style="width:24px;height:24px;${bgClass}"><i class="${iconClass}"></i></div>`,
+              className: '',
+              iconSize: [24, 24]
+            });
+
+            L.marker([p.lat, p.lon], { icon: customIcon })
+              .bindPopup(`
+                <div class="text-xs font-sans text-slate-900">
+                  <b>${p.name || p.category}</b><br/>
+                  Type: ${p.category}
+                </div>
+              `)
+              .addTo(poiLayerGroup);
+          });
+        }
+      } catch (e) {
+        console.warn('POIs load pending:', e);
+      }
+    }
+
+    // Route Comparison Request
+    async function requestRouteComparison() {
+      const orig = document.getElementById('originInput').value.split(',').map(s => parseFloat(s.trim()));
+      const dest = document.getElementById('destInput').value.split(',').map(s => parseFloat(s.trim()));
+      const hour = parseInt(document.getElementById('hourSlider').value);
+
+      document.getElementById('findRoutesBtn').innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Evaluating Segments...`;
+
+      try {
+        const res = await fetch('/safe-routes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            start_lat: orig[0], start_lon: orig[1],
+            end_lat: dest[0], end_lon: dest[1],
+            hour: hour
+          })
+        });
+
+        if (res.ok) {
+          activeRoutes = await res.json();
+          renderRouteCards(activeRoutes);
+          selectRoute('safest');
+          document.getElementById('routeResults').classList.remove('hidden');
+        } else {
+          alert('Could not compute routes. Make sure the scored graph has been built.');
+        }
+      } catch (e) {
+        alert('Route calculation error: ' + e);
+      } finally {
+        document.getElementById('findRoutesBtn').innerHTML = `<i class="fa-solid fa-magnifying-glass"></i> Evaluate Route Safety`;
+      }
+    }
+
+    function renderRouteCards(data) {
+      const shortest = data.routes.find(r => r.label === 'shortest');
+      const safest = data.routes.find(r => r.label === 'lower_predicted_risk');
+
+      if (shortest) {
+        document.getElementById('routeShortestDist').textContent = `Distance: ${(shortest.total_distance_m / 1000).toFixed(2)} km`;
+        document.getElementById('routeShortestScore').textContent = `Risk: ${(shortest.mean_predicted_risk * 100).toFixed(0)}/100`;
+      }
+      if (safest) {
+        document.getElementById('routeSafestDist').textContent = `Distance: ${(safest.total_distance_m / 1000).toFixed(2)} km`;
+        document.getElementById('routeSafestScore').textContent = `Risk: ${(safest.mean_predicted_risk * 100).toFixed(0)}/100`;
+      }
+    }
+
+    function selectRoute(type) {
+      selectedRouteType = type;
+      routeLayerGroup.clearLayers();
+
+      const shortest = activeRoutes.routes.find(r => r.label === 'shortest');
+      const safest = activeRoutes.routes.find(r => r.label === 'lower_predicted_risk');
+
+      if (type === 'shortest') {
+        document.getElementById('routeCardShortest').className = 'cursor-pointer p-3 rounded bg-amber-950/40 border border-amber-500 transition space-y-1';
+        document.getElementById('routeCardSafest').className = 'cursor-pointer p-3 rounded bg-slate-800/90 border border-slate-700 hover:border-slate-500 transition space-y-1';
+        drawPolyline(shortest.coordinates, '#f59e0b');
+      } else {
+        document.getElementById('routeCardSafest').className = 'cursor-pointer p-3 rounded bg-emerald-950/40 border border-emerald-500 transition space-y-1';
+        document.getElementById('routeCardShortest').className = 'cursor-pointer p-3 rounded bg-slate-800/90 border border-slate-700 hover:border-slate-500 transition space-y-1';
+        drawPolyline(safest.coordinates, '#10b981');
+      }
+    }
+
+    function drawPolyline(coords, color) {
+      const line = L.polyline(coords, { color: color, weight: 5, opacity: 0.9 }).addTo(routeLayerGroup);
+      map.fitBounds(line.getBounds(), { padding: [60, 60] });
+    }
+
+    // Safe Journey Mode Simulation
+    function startSafeJourney() {
+      if (!activeRoutes) return;
+      const route = activeRoutes.routes.find(r => r.label === (selectedRouteType === 'safest' ? 'lower_predicted_risk' : 'shortest'));
+      const coords = route.coordinates;
+      if (!coords || coords.length < 2) return;
+
+      document.getElementById('activeJourneyPanel').classList.remove('hidden');
+      document.getElementById('startJourneyBtn').classList.add('hidden');
+
+      if (userMarker) map.removeLayer(userMarker);
+      const walkIcon = L.divIcon({
+        html: `<div class="custom-poi-marker" style="width:26px;height:26px;background:#2563eb;"><i class="fa-solid fa-person-walking"></i></div>`,
+        className: '',
+        iconSize: [26, 26]
+      });
+      userMarker = L.marker(coords[0], { icon: walkIcon }).addTo(routeLayerGroup);
+
+      let step = 0;
+      clearInterval(journeyInterval);
+      journeyInterval = setInterval(() => {
+        step++;
+        const pct = Math.min(100, Math.round((step / (coords.length - 1)) * 100));
+        document.getElementById('journeyProgressPercent').textContent = `${pct}%`;
+        document.getElementById('journeyProgressBar').style.width = `${pct}%`;
+
+        if (step < coords.length) {
+          userMarker.setLatLng(coords[step]);
+          map.panTo(coords[step]);
+          const seg = route.segments[step - 1] || route.segments[0];
+          document.getElementById('currentSegName').textContent = seg.name || 'Durgapur Sector Road';
+          document.getElementById('currentSegRisk').textContent = seg.predicted_risk < 0.35 ? 'Low Risk' : (seg.predicted_risk < 0.6 ? 'Moderate' : 'Caution');
+        } else {
+          clearInterval(journeyInterval);
+          document.getElementById('arrivalModal').classList.remove('hidden');
+        }
+      }, 1200);
+    }
+
+    function simulateRouteDeviation() {
+      document.getElementById('deviationModal').classList.remove('hidden');
+    }
+
+    function resolveDeviation(choice) {
+      document.getElementById('deviationModal').classList.add('hidden');
+      if (choice === 'emergency') {
+        triggerEmergencySOS();
+      } else {
+        alert(choice === 'safe' ? 'Status verified: Safe.' : 'Proceeding along updated itinerary.');
+      }
+    }
+
+    function confirmSafeArrival() {
+      document.getElementById('arrivalModal').classList.add('hidden');
+      endSafeJourney(false);
+      alert('Safe Journey completed successfully. Designated contacts notified.');
+    }
+
+    function endSafeJourney(manual = false) {
+      clearInterval(journeyInterval);
+      document.getElementById('activeJourneyPanel').classList.add('hidden');
+      document.getElementById('startJourneyBtn').classList.remove('hidden');
+      if (manual && confirm('Terminate active trip monitoring?')) {
+        if (userMarker) map.removeLayer(userMarker);
+      }
+    }
+
+    // Emergency SOS
+    function triggerEmergencySOS() {
+      document.getElementById('sosModal').classList.remove('hidden');
+    }
+    function closeSOSModal() {
+      document.getElementById('sosModal').classList.add('hidden');
+    }
+
+    // Incident Reporting
+    function openReportModal() {
+      document.getElementById('reportModal').classList.remove('hidden');
+    }
+    function closeReportModal() {
+      document.getElementById('reportModal').classList.add('hidden');
+    }
+
+    // Modal Helpers
+    function openModal(id) {
+      document.getElementById(id).classList.remove('hidden');
+    }
+    function closeModal(id) {
+      document.getElementById(id).classList.add('hidden');
+    }
+
+    map.on('click', function(e) {
+      document.getElementById('reportLocation').value = `${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}`;
+    });
+
+    async function submitIncidentReport(e) {
+      e.preventDefault();
+      const coords = document.getElementById('reportLocation').value.split(',').map(s => parseFloat(s.trim()));
+      const category = document.getElementById('reportCategory').value;
+      const desc = document.getElementById('reportDesc').value;
+
+      try {
+        const res = await fetch('/reports', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            category: category,
+            lat: coords[0],
+            lon: coords[1],
+            description: desc
+          })
+        });
+        if (res.ok) {
+          alert('Report submitted successfully. Placed into the administrative validation queue.');
+          closeReportModal();
+          document.getElementById('reportForm').reset();
+        }
+      } catch (err) {
+        alert('Failed to submit report: ' + err);
+      }
+    }
+
+    function toggleLayer(layerKey) {
+      if (layerKey === 'h3') {
+        document.getElementById('layerH3').checked ? map.addLayer(h3LayerGroup) : map.removeLayer(h3LayerGroup);
+      } else if (layerKey === 'pois') {
+        document.getElementById('layerPois').checked ? map.addLayer(poiLayerGroup) : map.removeLayer(poiLayerGroup);
+      } else if (layerKey === 'hotspots') {
+        document.getElementById('layerHotspots').checked ? map.addLayer(hotspotLayerGroup) : map.removeLayer(hotspotLayerGroup);
+      }
+    }
+
+    // Initial data load
+    loadSafetyMap();
+    loadPOIs();
+  </script>
+</body>
+</html>

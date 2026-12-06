@@ -1,0 +1,86 @@
+"""Time-aware, risk-weighted route comparison using NetworkX + OSMnx."""
+
+from typing import Any
+import networkx as nx
+import osmnx as ox
+
+
+def _is_night(hour: int) -> bool:
+    return hour >= 20 or hour < 5
+
+
+def _segment_risk(edge_data: dict[str, Any], hour: int) -> float:
+    base = float(edge_data.get("base_risk", 0.5))
+    lighting = float(edge_data.get("lighting_penalty", 0.6))
+    if _is_night(hour):
+        return min(1.0, base + 0.25 * lighting)
+    return base
+
+
+def _path_summary(graph: nx.MultiDiGraph, path: list[int], hour: int) -> dict[str, Any]:
+    coords = []
+    segments = []
+    total_length = 0.0
+    weighted_risk_sum = 0.0
+
+    for u, v in zip(path[:-1], path[1:]):
+        coords.append([graph.nodes[u]["y"], graph.nodes[u]["x"]])
+        edge_dict = graph.get_edge_data(u, v)
+        # Pick the shortest parallel edge if multiple exist
+        best_edge = min(edge_dict.values(), key=lambda d: float(d.get("length", 1.0)))
+        length = float(best_edge.get("length", 1.0))
+        risk = _segment_risk(best_edge, hour)
+        total_length += length
+        weighted_risk_sum += risk * length
+        segments.append(
+            {
+                "from_node": u,
+                "to_node": v,
+                "name": best_edge.get("name", "Unnamed road"),
+                "length_m": round(length, 1),
+                "predicted_risk": round(risk, 4),
+                "h3_cell": best_edge.get("h3_cell"),
+            }
+        )
+
+    last = path[-1]
+    coords.append([graph.nodes[last]["y"], graph.nodes[last]["x"]])
+    mean_risk = weighted_risk_sum / max(total_length, 1.0)
+
+    return {
+        "total_distance_m": round(total_length, 1),
+        "mean_predicted_risk": round(mean_risk, 4),
+        "coordinates": coords,
+        "segments": segments,
+    }
+
+
+def compare_routes(
+    graph: nx.MultiDiGraph,
+    start_lat: float,
+    start_lon: float,
+    end_lat: float,
+    end_lon: float,
+    hour: int = 21,
+) -> dict[str, Any]:
+    """Return shortest-distance and lower-risk balanced route options."""
+    orig_node = ox.nearest_nodes(graph, start_lon, start_lat)
+    dest_node = ox.nearest_nodes(graph, end_lon, end_lat)
+
+    # Set dynamic edge costs for this hour
+    for _, _, _, data in graph.edges(keys=True, data=True):
+        length = float(data.get("length", 1.0))
+        risk = _segment_risk(data, hour)
+        data["safe_cost"] = length * (1.0 + 3.0 * risk)
+
+    shortest_path = nx.shortest_path(graph, orig_node, dest_node, weight="length")
+    safest_path = nx.shortest_path(graph, orig_node, dest_node, weight="safe_cost")
+
+    return {
+        "hour": hour,
+        "night_mode_active": _is_night(hour),
+        "routes": [
+            {"label": "shortest", **_path_summary(graph, shortest_path, hour)},
+            {"label": "lower_predicted_risk", **_path_summary(graph, safest_path, hour)},
+        ],
+    }
