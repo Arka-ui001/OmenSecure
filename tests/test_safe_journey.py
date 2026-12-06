@@ -72,7 +72,15 @@ class FailingCallProvider:
 
 
 @pytest.fixture()
-def test_env():
+def test_env(monkeypatch):
+    # Lifecycle tests isolate routing; production never invents a route. Actual
+    # graph geometry/risk behavior is covered in test_routing.py.
+    def test_routes(**kwargs):
+        coords = [[kwargs['start_lat'], kwargs['start_lon']], [kwargs['end_lat'], kwargs['end_lon']]]
+        return {"routes": [{"label": label, "coordinates": coords, "segments": [],
+                "total_distance_m": 1500, "estimated_duration_s": 1100,
+                "mean_predicted_risk": 0.3} for label in ['shortest', 'lower_predicted_risk']]}
+    monkeypatch.setattr('api.services.journey_service.compute_route_options', test_routes)
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -415,7 +423,7 @@ def test_automatic_timeout_escalation_and_provider_failures(test_env):
         assert j.state == JourneyState.ESCALATING
 
         notifs = db.query(EmergencyNotification).filter_by(journey_id=jid).all()
-        assert len(notifs) == 2
+        assert len(notifs) == 2  # Timed-out and explicit danger use the same configured contact workflow.
         assert all(n.status == NotificationStatus.FAILED for n in notifs)
         assert any("Unavailable".lower() in (n.error_detail or "").lower() for n in notifs)
 
@@ -546,3 +554,124 @@ def test_unauthorized_cross_user_access_blocked(test_env):
     assert client.get(f"/api/journeys/{jid}/location/latest", headers=h_user2).status_code == 403
     assert client.post(f"/api/journeys/{jid}/report-danger", headers=h_user2).status_code == 403
     assert client.post(f"/api/journeys/{jid}/cancel", headers=h_user2).status_code == 403
+
+
+def _gps(client, headers, jid, when=None, lat=23.54, lon=87.325, accuracy=10):
+    return client.post(f'/api/journeys/{jid}/locations', headers=headers, json={
+        'latitude': lat, 'longitude': lon, 'accuracy_m': accuracy,
+        'recorded_at': (when or datetime.now(timezone.utc)).isoformat(),
+    })
+
+
+def test_live_share_updates_expires_and_is_revoked(test_env, monkeypatch):
+    import jwt
+    from api.settings import get_settings
+    from api.services.live_share import create_live_share_url
+    client, SessionLocal = test_env
+    monkeypatch.setattr(get_settings(), 'public_base_url', 'https://omen.example')
+    headers, uid = _register_and_login(client, 'share@example.com')
+    with SessionLocal() as db:
+        _add_verified_contact(db, uid, 'Mom', '+919876543210')
+    journey = _create_and_start_journey(client, headers)
+    jid = journey['id']
+    assert _gps(client, headers, jid).status_code == 200
+    sms = SuccessSmsProvider()
+    with SessionLocal() as db:
+        result = report_user_danger(db, db.get(User, uid), jid, sms_provider=sms, call_provider=SuccessCallProvider())
+        url = create_live_share_url(result['incident'])
+    token = url.split('#')[1]
+    assert 'https://omen.example/track#' in sms.sent[0][1]
+    auth = {'Authorization': f'Bearer {token}'}
+    # Share credentials cannot authenticate as the owner or grant history access.
+    assert client.get('/api/journeys/current', headers=auth).status_code == 401
+    assert client.get('/api/shares/location', headers=headers).status_code == 401
+    assert client.get('/api/shares/location').status_code == 401
+    first = client.get('/api/shares/location', headers=auth)
+    assert first.status_code == 200
+    assert first.headers['cache-control'] == 'no-store'
+    assert first.json()['longitude'] == 87.325
+    assert _gps(client, headers, jid, datetime.now(timezone.utc) + timedelta(seconds=1), lon=87.326).status_code == 200
+    assert client.get('/api/shares/location', headers=auth).json()['longitude'] == 87.326
+    expired = jwt.encode({'sub': result['incident'].id, 'aud': 'live-location',
+                          'exp': datetime.now(timezone.utc) - timedelta(seconds=1)},
+                         get_settings().jwt_secret_key, algorithm=get_settings().jwt_algorithm)
+    assert client.get('/api/shares/location', headers={'Authorization': f'Bearer {expired}'}).status_code == 401
+    client.post(f'/api/journeys/{jid}/complete', headers=headers)
+    assert client.get('/api/shares/location', headers=auth).status_code == 410
+
+
+def test_timeout_uses_latest_location_and_explicit_sos_adds_call(test_env):
+    client, SessionLocal = test_env
+    headers, uid = _register_and_login(client, 'latest@example.com')
+    with SessionLocal() as db:
+        _add_verified_contact(db, uid, 'Dad', '+919876543210')
+    jid = _create_and_start_journey(client, headers)['id']
+    t0 = datetime.now(timezone.utc) - timedelta(seconds=30)
+    for i in range(4):
+        assert _gps(client, headers, jid, t0 + timedelta(seconds=i*5), lon=87.325+i*.001).status_code == 200
+    sms, call = SuccessSmsProvider(), SuccessCallProvider()
+    with SessionLocal() as db:
+        run_monitor_tick(db, now=datetime.now(timezone.utc)+timedelta(seconds=120), sms_provider=sms, call_provider=call)
+        assert '87.328000' in sms.sent[0][1]
+        assert len(sms.sent) == 1
+        assert call.calls == ['+919876543210']
+        report_user_danger(db, db.get(User, uid), jid, sms_provider=sms, call_provider=call)
+        assert len(sms.sent) == 1
+        assert call.calls == ['+919876543210']
+
+
+def test_confirm_safe_survives_routing_outage(test_env, monkeypatch):
+    from fastapi import HTTPException
+    client, SessionLocal = test_env
+    headers, _ = _register_and_login(client, 'route-outage@example.com')
+    jid = _create_and_start_journey(client, headers)['id']
+    t0 = datetime.now(timezone.utc)-timedelta(seconds=20)
+    for i in range(3):
+        _gps(client, headers, jid, t0+timedelta(seconds=i*5))
+    def unavailable(**kwargs):
+        raise HTTPException(503, 'Road routing unavailable')
+    monkeypatch.setattr('api.services.journey_service.compute_route_options', unavailable)
+    result = client.post(f'/api/journeys/{jid}/confirm-safe', headers=headers,
+                         json={'current_lat': 23.54, 'current_lon': 87.325, 'accuracy_m': 10})
+    assert result.status_code == 200
+    assert result.json()['journey']['state'] == 'ACTIVE'
+    assert result.json()['recalculated_route'] is None
+    assert result.json()['reroute_error']
+    with SessionLocal() as db:
+        assert db.query(SafetyIncident).filter_by(journey_id=jid).one().status == IncidentStatus.CONFIRMED_SAFE
+        assert run_monitor_tick(db, now=datetime.now(timezone.utc)+timedelta(minutes=2))['escalated'] == 0
+
+
+def test_stationary_check_requires_continuous_accurate_samples(test_env, monkeypatch):
+    from api.settings import get_settings
+    client, SessionLocal = test_env
+    monkeypatch.setattr(get_settings(), 'unusual_stop_seconds', 30)
+    headers, _ = _register_and_login(client, 'stop@example.com')
+    jid = _create_and_start_journey(client, headers)['id']
+    t0 = datetime.now(timezone.utc)-timedelta(seconds=40)
+    with SessionLocal() as db:
+        db.get(SafeJourney, jid).started_at = t0-timedelta(seconds=1)
+        db.commit()
+    # On route and away from destination: stopping, not route deviation.
+    for i in range(3):
+        result = _gps(client, headers, jid, t0+timedelta(seconds=i*15), lat=23.535, lon=87.295)
+        assert result.status_code == 200
+    assert result.json()['state'] == 'DEVIATION_CHECK'
+    assert result.json()['unusual_stop_triggered'] is True
+    assert result.json()['safety_check_reason'] == 'UNUSUAL_STOP'
+
+
+def test_poor_accuracy_breaks_consecutive_deviations_and_trail_is_private(test_env):
+    client, _ = test_env
+    headers, _ = _register_and_login(client, 'sequence@example.com')
+    other, _ = _register_and_login(client, 'sequence-other@example.com')
+    jid = _create_and_start_journey(client, headers)['id']
+    t0 = datetime.now(timezone.utc)-timedelta(seconds=40)
+    for i, accuracy in enumerate([10, 10, 100, 10, 10]):
+        result = _gps(client, headers, jid, t0+timedelta(seconds=i*5), accuracy=accuracy)
+    assert result.json()['state'] == 'ACTIVE'
+    assert result.json()['consecutive_deviation_count'] == 2
+    assert client.get(f'/api/journeys/{jid}/locations', headers=other).status_code == 403
+    trail = client.get(f'/api/journeys/{jid}/locations?limit=2', headers=headers)
+    assert len(trail.json()['locations']) == 2
+    assert client.post(f'/api/journeys/{jid}/report-danger', headers=headers, json={'latitude': 23.54}).status_code == 422

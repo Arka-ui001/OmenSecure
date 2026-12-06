@@ -27,16 +27,16 @@ export default function PrivacyPage() {
 
         <div className="space-y-4 text-sm text-slate-700 leading-relaxed">
           <section className="space-y-1">
-            <h2 className="font-bold text-slate-900">1. Ephemeral Location Processing</h2>
+            <h2 className="font-bold text-slate-900">1. Location Processing and Retention</h2>
             <p>
-              Geographic coordinates provided for safe route comparison are processed ephemerally in server memory to project onto the OpenStreetMap road graph. Route requests do not persist continuous user movement histories outside active trip simulations.
+              Route previews use coordinates to calculate a road route. During an explicitly started journey, the server stores timestamped GPS readings for the configured retention period (default 30 days). Background collection in the native app requires device permission and can be interrupted by the operating system.
             </p>
           </section>
 
           <section className="space-y-1">
-            <h2 className="font-bold text-slate-900">2. Decoupled Incident Reporting</h2>
+            <h2 className="font-bold text-slate-900">2. Incident Reporting</h2>
             <p>
-              Hazard reports submitted to the verification queue store only incident category, coordinates, timestamp, and contextual description. Personal subscriber identity telemetry is decoupled to protect community contributors.
+              Hazard reports store category, coordinates, timestamp, description and the authenticated submitter ID so users can view their own report status. Public validated-area alerts exclude account IDs. Authorized administrators review reports; do not include unnecessary personal information.
             </p>
           </section>
 
@@ -48,9 +48,9 @@ export default function PrivacyPage() {
           </section>
 
           <section className="space-y-1">
-            <h2 className="font-bold text-slate-900">4. Regulatory Compliance</h2>
+            <h2 className="font-bold text-slate-900">4. External Services and User Control</h2>
             <p>
-              Data minimization and purpose limitation practices are aligned with India's Digital Personal Data Protection (DPDP) Act.
+              SMS and voice gateways process alert contents and contact numbers; map providers process displayed map locations. Push registrations are used for device alerts. Private live links grant location access until expiry or incident closure; do not forward them. Completing or cancelling a journey revokes sharing, but already-sent messages cannot be recalled. No legal compliance certification or guaranteed emergency response is claimed.
             </p>
           </section>
         </div>

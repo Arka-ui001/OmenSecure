@@ -1,8 +1,9 @@
 """Pydantic v2 request and response schemas for Safe Journey Monitoring."""
 
+import re
 from datetime import datetime
 from typing import Any, Literal
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 
 def _validate_lat(v: float) -> float:
@@ -24,7 +25,14 @@ class RegisterRequest(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     email: EmailStr
     phone: str | None = Field(default=None, max_length=32)
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=8, max_length=72)
+
+    @field_validator("password")
+    @classmethod
+    def password_bytes(cls, v):
+        if len(v.encode("utf-8")) > 72:
+            raise ValueError("Password must be at most 72 UTF-8 bytes")
+        return v
 
 
 class LoginRequest(BaseModel):
@@ -52,6 +60,7 @@ class AuthResponse(BaseModel):
 # EMERGENCY CONTACT SCHEMAS
 # -------------------------------------------------------------
 class ContactCreateRequest(BaseModel):
+    notification_enabled: bool = True
     name: str = Field(min_length=1, max_length=120)
     phone: str = Field(min_length=7, max_length=32)
     relationship_label: str | None = Field(default=None, max_length=60)
@@ -60,15 +69,22 @@ class ContactCreateRequest(BaseModel):
     @classmethod
     def clean_phone(cls, v: str) -> str:
         cleaned = v.strip().replace(" ", "").replace("-", "")
-        if len(cleaned) < 7:
-            raise ValueError("Phone number is too short")
+        if not re.fullmatch(r"\+[1-9]\d{6,14}", cleaned):
+            raise ValueError("Use an international phone number, e.g. +919876543210")
         return cleaned
 
 
 class ContactUpdateRequest(BaseModel):
+    notification_enabled: bool | None = None
     name: str | None = Field(default=None, min_length=1, max_length=120)
     phone: str | None = Field(default=None, min_length=7, max_length=32)
     relationship_label: str | None = Field(default=None, max_length=60)
+
+
+    @field_validator("phone")
+    @classmethod
+    def clean_updated_phone(cls, value):
+        return ContactCreateRequest.clean_phone(value) if value is not None else None
 
 
 class ContactVerifyRequest(BaseModel):
@@ -76,6 +92,7 @@ class ContactVerifyRequest(BaseModel):
 
 
 class ContactResponse(BaseModel):
+    notification_enabled: bool
     id: str
     name: str
     phone: str
@@ -91,7 +108,7 @@ class ContactResponse(BaseModel):
 class JourneyCreateRequest(BaseModel):
     start_lat: float
     start_lon: float
-    start_accuracy_m: float | None = Field(default=None, gt=0)
+    start_accuracy_m: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     start_is_manual: bool = False
     dest_lat: float
     dest_lon: float
@@ -115,9 +132,9 @@ class JourneyCreateRequest(BaseModel):
 class LocationUpdateRequest(BaseModel):
     latitude: float
     longitude: float
-    accuracy_m: float = Field(gt=0)
+    accuracy_m: float = Field(gt=0, allow_inf_nan=False)
     recorded_at: datetime
-    speed_mps: float | None = Field(default=None, ge=0)
+    speed_mps: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     heading_deg: float | None = Field(default=None, ge=0, le=360)
 
     @field_validator("latitude")
@@ -132,19 +149,26 @@ class LocationUpdateRequest(BaseModel):
 
 
 class ConfirmSafeRequest(BaseModel):
-    current_lat: float
-    current_lon: float
-    accuracy_m: float | None = Field(default=None, gt=0)
+    current_lat: float | None = None
+    current_lon: float | None = None
+    accuracy_m: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     @field_validator("current_lat")
     @classmethod
     def check_lat(cls, v: float) -> float:
-        return _validate_lat(v)
+        return _validate_lat(v) if v is not None else None
 
     @field_validator("current_lon")
     @classmethod
     def check_lon(cls, v: float) -> float:
-        return _validate_lon(v)
+        return _validate_lon(v) if v is not None else None
+
+
+    @model_validator(mode="after")
+    def paired_coordinates(self):
+        if (self.current_lat is None) != (self.current_lon is None):
+            raise ValueError("Supply both coordinates, or acknowledge safety without a GPS fix")
+        return self
 
 
 class RecalculateRouteRequest(BaseModel):
@@ -163,6 +187,12 @@ class RecalculateRouteRequest(BaseModel):
 
 
 class ReportDangerRequest(BaseModel):
+    @model_validator(mode="after")
+    def paired_coordinates(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Supply both latitude and longitude, or neither")
+        return self
+
     latitude: float | None = None
     longitude: float | None = None
 
@@ -210,3 +240,4 @@ class JourneyResponse(BaseModel):
     created_at: datetime
     active_route: JourneyRouteResponse | None = None
     safety_check_timeout_at: datetime | None = None
+    safety_check_reason: str | None = None

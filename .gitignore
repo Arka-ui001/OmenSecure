@@ -19,3 +19,11 @@ data/processed/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Local development database
+*.db
+*.db-shm
+*.db-wal
+
+# Downloadable handoff archives (regenerate from source)
+/deliverables/

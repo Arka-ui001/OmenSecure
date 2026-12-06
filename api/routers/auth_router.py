@@ -45,7 +45,7 @@ def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(user)
 
-    token = create_access_token(user.id, user.email, user.role)
+    token = create_access_token(user.id, user.email, user.role, user.auth_version)
     return AuthResponse(access_token=token, user=_to_user_response(user))
 
 
@@ -59,7 +59,7 @@ def login_user(payload: LoginRequest, db: Session = Depends(get_db)):
             detail="Invalid email or password",
         )
 
-    token = create_access_token(user.id, user.email, user.role)
+    token = create_access_token(user.id, user.email, user.role, user.auth_version)
     return AuthResponse(access_token=token, user=_to_user_response(user))
 
 

@@ -47,6 +47,7 @@ class IncidentTriggerType(str, Enum):
     DEVIATION_TIMEOUT = "DEVIATION_TIMEOUT"
     DEVIATION_DETECTED = "DEVIATION_DETECTED"
     USER_SOS = "USER_SOS"
+    UNUSUAL_STOP = "UNUSUAL_STOP"
 
 
 class IncidentStatus(str, Enum):
@@ -79,6 +80,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
     phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    auth_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="user")
     notify_on_arrival: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
@@ -103,6 +105,7 @@ class EmergencyContact(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     phone: Mapped[str] = mapped_column(String(32), nullable=False)
     relationship_label: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    notification_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     verification_code_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     verification_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -225,8 +228,8 @@ class SafetyIncident(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
-    journey_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("safe_journeys.id", ondelete="CASCADE"), nullable=False, index=True
+    journey_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("safe_journeys.id", ondelete="CASCADE"), nullable=True, index=True
     )
     user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
@@ -242,6 +245,7 @@ class SafetyIncident(Base):
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
     trigger_lat: Mapped[float] = mapped_column(Float, nullable=False)
     trigger_lon: Mapped[float] = mapped_column(Float, nullable=False)
+    location_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     timeout_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     safety_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -264,8 +268,8 @@ class EmergencyNotification(Base):
     incident_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("safety_incidents.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    journey_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("safe_journeys.id", ondelete="CASCADE"), nullable=False, index=True
+    journey_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("safe_journeys.id", ondelete="CASCADE"), nullable=True, index=True
     )
     contact_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("emergency_contacts.id", ondelete="SET NULL"), nullable=True
@@ -313,6 +317,8 @@ class JourneyEvent(Base):
 class IncidentReport(Base):
     __tablename__ = "incident_reports"
 
+    user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     category: Mapped[str] = mapped_column(String(120), nullable=False)
     lat: Mapped[float] = mapped_column(Float, nullable=False)
@@ -320,3 +326,39 @@ class IncidentReport(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="Pending", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class PushDevice(Base):
+    __tablename__ = "push_devices"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token: Mapped[str] = mapped_column(String(256), unique=True)
+    platform: Mapped[str] = mapped_column(String(16))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class PushMessage(Base):
+    __tablename__ = "push_messages"
+    __table_args__ = (UniqueConstraint("event_id", "device_id", name="uq_push_event_device"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    event_id: Mapped[str] = mapped_column(String(36))
+    device_id: Mapped[str] = mapped_column(String(36), ForeignKey("push_devices.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(120))
+    body: Mapped[str] = mapped_column(String(500))
+    data_json: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING", index=True)
+    ticket_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error_detail: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class PasswordReset(Base):
+    __tablename__ = "password_resets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

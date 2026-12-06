@@ -53,7 +53,11 @@ def run_monitor_tick(
     )
 
     for incident in due_incidents:
-        journey = db.get(SafeJourney, incident.journey_id)
+        journey = db.scalar(select(SafeJourney).where(SafeJourney.id == incident.journey_id)
+                            .with_for_update().execution_options(populate_existing=True))
+        db.refresh(incident, with_for_update=True)
+        if incident.status != IncidentStatus.OPEN or incident.timeout_at is None:
+            continue
         if not journey or journey.state in TERMINAL_STATES:
             incident.status = IncidentStatus.CANCELLED
             incident.timeout_at = None
@@ -82,6 +86,9 @@ def run_monitor_tick(
         )
     )
     for journey in active_journeys:
+        db.refresh(journey, with_for_update=True)
+        if journey.state not in {JourneyState.ACTIVE, JourneyState.DEVIATION_CHECK}:
+            continue
         last_seen = journey.last_location_at or journey.started_at
         if last_seen is not None and _utc(last_seen) < grace_cutoff:
             transition_journey(
@@ -120,12 +127,11 @@ async def monitor_loop(stop_event: asyncio.Event) -> None:
     interval = max(1, settings.background_monitor_tick_seconds)
     while not stop_event.is_set():
         try:
-            factory = get_session_factory()
-            db = factory()
-            try:
-                run_monitor_tick(db)
-            finally:
-                db.close()
+            def sweep():
+                with get_session_factory()() as db:
+                    run_monitor_tick(db)
+            # Blocking DB/provider calls must not freeze SSE and incoming GPS requests.
+            await asyncio.to_thread(sweep)
         except Exception as exc:
             logger.warning("Monitor scheduler tick error: %s", exc)
 

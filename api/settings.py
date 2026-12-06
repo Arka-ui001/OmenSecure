@@ -14,7 +14,7 @@ class Settings:
     def __init__(self) -> None:
         self.database_url: str = os.getenv(
             "DATABASE_URL",
-            "postgresql+psycopg2://postgres:postgres@localhost:5432/omen_secure",
+            "sqlite:///./omen_secure.db",
         )
         env_secret = os.getenv("OMEN_JWT_SECRET")
         if env_secret:
@@ -42,6 +42,11 @@ class Settings:
         self.max_location_age_seconds: int = int(os.getenv("MAX_LOCATION_AGE_SECONDS", "300"))
         self.background_monitor_tick_seconds: int = int(os.getenv("BACKGROUND_MONITOR_TICK_SECONDS", "5"))
 
+        self.unusual_stop_seconds = int(os.getenv("UNUSUAL_STOP_SECONDS", "300"))
+        self.unusual_stop_radius_meters = float(os.getenv("UNUSUAL_STOP_RADIUS_METERS", "35"))
+        self.public_base_url = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+        self.live_share_hours = int(os.getenv("LIVE_SHARE_HOURS", "12"))
+
         # Adaptive Monitoring Intervals (communicated to client)
         self.moving_interval_seconds: int = int(os.getenv("MOVING_INTERVAL_SECONDS", "5"))
         self.stationary_interval_seconds: int = int(os.getenv("STATIONARY_INTERVAL_SECONDS", "15"))
@@ -53,6 +58,11 @@ class Settings:
         self.twilio_from_number: str = os.getenv("TWILIO_FROM_NUMBER", "")
         self.sms_webhook_url: str = os.getenv("SMS_WEBHOOK_URL", "")
         self.sms_webhook_token: str = os.getenv("SMS_WEBHOOK_TOKEN", "")
+
+        self.push_enabled = os.getenv("PUSH_ENABLED", "false").lower() == "true"
+        self.expo_access_token = os.getenv("EXPO_ACCESS_TOKEN", "")
+        self.email_webhook_url = os.getenv("EMAIL_WEBHOOK_URL", "")
+        self.email_webhook_token = os.getenv("EMAIL_WEBHOOK_TOKEN", "")
 
         # Emergency Calling Provider Integration
         self.call_provider: str = os.getenv("CALL_PROVIDER", "device_assisted").strip().lower()

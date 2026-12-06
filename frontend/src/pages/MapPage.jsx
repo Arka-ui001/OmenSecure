@@ -27,6 +27,12 @@ import {
   saveAuthSession,
 } from '../api/client';
 
+function coordinates(value) {
+  const parts = value.split(',').map((s) => Number(s.trim()));
+  return parts.length === 2 && value.split(',').every((s) => s.trim()) &&
+    parts.every(Number.isFinite) && Math.abs(parts[0]) <= 90 && Math.abs(parts[1]) <= 180 ? parts : null;
+}
+
 const DURGAPUR_CENTER = [23.5204, 87.3119];
 
 const PRESETS = {
@@ -54,6 +60,14 @@ export default function MapPage({ onTriggerSOS }) {
   const lastSentTimeRef = useRef(0);
   const adaptiveIntervalMsRef = useRef(5000);
   const lastPositionRef = useRef(null);
+  const gpsPollRef = useRef(null);
+  const sendingRef = useRef(false);
+  const trailRef = useRef(null);
+  const [startingJourney, setStartingJourney] = useState(false);
+  const [readiness, setReadiness] = useState(null);
+  const [checkReason, setCheckReason] = useState(null);
+  const pendingSetupRef = useRef(false);
+  const shownEscalationRef = useRef(null);
 
   // Auth state
   const [user, setUser] = useState(() => getStoredUser());
@@ -64,10 +78,10 @@ export default function MapPage({ onTriggerSOS }) {
 
   // Tabs & Route Planning state
   const [activeTab, setActiveTab] = useState('journey');
-  const [origin, setOrigin] = useState('23.5350, 87.2950');
-  const [dest, setDest] = useState('23.5480, 87.2930');
-  const [destLabel, setDestLabel] = useState('NIT Durgapur');
-  const [hour, setHour] = useState(21);
+  const [origin, setOrigin] = useState('');
+  const [dest, setDest] = useState('');
+  const [destLabel, setDestLabel] = useState('');
+  const [hour, setHour] = useState(() => new Date().getHours());
   const [loadingRoutes, setLoadingRoutes] = useState(false);
   const [routesData, setRoutesData] = useState(null);
   const [selectedRoute, setSelectedRoute] = useState('safest');
@@ -153,6 +167,8 @@ export default function MapPage({ onTriggerSOS }) {
       closeSseStream();
       map.remove();
       mapRef.current = null;
+      userMarkerRef.current = null;
+      trailRef.current = null;
     };
   }, []);
 
@@ -173,7 +189,45 @@ export default function MapPage({ onTriggerSOS }) {
     if (!user || !getAuthToken()) return;
     loadContacts();
     restoreActiveJourney();
+    if (pendingSetupRef.current) {
+      pendingSetupRef.current = false;
+      openJourneySetup();
+    }
   }, [user]);
+
+  // SSE is a fast path, not the source of truth (reconnects and multi-worker
+  // deployments can miss in-memory events). Reconcile with persisted state.
+  useEffect(() => {
+    if (!activeJourney?.id) return;
+    let disposed = false;
+    const sync = async () => {
+      try {
+        const data = await apiFetch('/api/journeys/current');
+        if (disposed) return;
+        if (!data.active) {
+          stopGpsWatch(); closeSseStream(); setActiveJourney(null); setDeviationTimeoutAt(null);
+          return;
+        }
+        const latest = data.journey;
+        if (latest.state === 'ESCALATING' && shownEscalationRef.current !== latest.id) {
+          const escalation = await apiFetch(`/api/journeys/${latest.id}/escalation`);
+          if (disposed) return;
+          shownEscalationRef.current = latest.id;
+          onTriggerSOS({coords: lastPositionRef.current, escalationResult: escalation});
+        }
+        setDeviationTimeoutAt(latest.safety_check_timeout_at);
+        setCheckReason(latest.safety_check_reason);
+        setActiveJourney((prev) => {
+          if (latest.active_route?.version !== prev?.active_route?.version) drawPolyline(latest.active_route.coordinates, '#10b981');
+          return latest;
+        });
+      } catch (err) { if (!disposed) setStatusMessage(err.message); }
+    };
+    const id = setInterval(sync, 10000);
+    const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => { disposed = true; clearInterval(id); window.removeEventListener('beforeunload', warn); };
+  }, [activeJourney?.id, onTriggerSOS]);
 
   // Visible countdown timer synced with backend safety_check_timeout_at
   useEffect(() => {
@@ -274,13 +328,20 @@ export default function MapPage({ onTriggerSOS }) {
       if (data?.active && data.journey) {
         const j = data.journey;
         setActiveJourney(j);
+        setCheckReason(j.safety_check_reason);
+        if (j.state === 'CREATED') setStatusMessage('A planned journey was restored. Resume it or cancel it before creating another.');
         if (j.active_route?.coordinates) {
           drawPolyline(j.active_route.coordinates, '#10b981');
         }
+        apiFetch(`/api/journeys/${j.id}/locations?limit=500`).then((data) => {
+          if (!mapRef.current || !data.locations.length) return;
+          trailRef.current?.remove();
+          trailRef.current = L.polyline(data.locations.map((loc) => [loc.latitude, loc.longitude]), {color: '#60a5fa', weight: 3, dashArray: '5 7'}).addTo(mapRef.current);
+        }).catch(() => {});
         if (j.safety_check_timeout_at) {
           setDeviationTimeoutAt(j.safety_check_timeout_at);
         }
-        if (['ACTIVE', 'DEVIATION_CHECK', 'CONNECTION_LOST'].includes(j.state)) {
+        if (['ACTIVE', 'DEVIATION_CHECK', 'CONNECTION_LOST', 'ESCALATING'].includes(j.state)) {
           startGpsWatch(j.id, true);
           openSseStream(j.id);
         }
@@ -316,14 +377,16 @@ export default function MapPage({ onTriggerSOS }) {
   }
 
   async function requestRouteComparison(oStr = origin, dStr = dest, hr = hour) {
-    const orig = oStr.split(',').map((s) => parseFloat(s.trim()));
-    const dst = dStr.split(',').map((s) => parseFloat(s.trim()));
-    if (orig.some(Number.isNaN) || dst.some(Number.isNaN)) {
-      setStatusMessage('Invalid coordinates format. Expected: lat, lon');
+    if (activeJourney) return;
+    const orig = coordinates(oStr);
+    const dst = coordinates(dStr);
+    if (!orig || !dst) {
+      setStatusMessage('Choose a destination and allow GPS access first (or enter valid lat, lon for a route preview).');
       return;
     }
 
     setLoadingRoutes(true);
+    setRoutesData(null);
     setStatusMessage('');
     try {
       const res = await fetch('/safe-routes', {
@@ -342,7 +405,9 @@ export default function MapPage({ onTriggerSOS }) {
         setRoutesData(data);
         drawSelectedRoute(data, 'safest');
       } else {
-        setStatusMessage('Could not compute routes. Verify backend status.');
+        const error = await res.json();
+        setRoutesData(null);
+        setStatusMessage(error.detail || 'Could not compute a real road route.');
       }
     } catch (err) {
       setStatusMessage('Route calculation error: ' + err.message);
@@ -387,20 +452,23 @@ export default function MapPage({ onTriggerSOS }) {
         const { latitude, longitude, accuracy } = pos.coords;
         const coordStr = `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
         setOrigin(coordStr);
+        lastPositionRef.current = { lat: latitude, lon: longitude, accuracy_m: accuracy };
+        updateUserMarker(latitude, longitude);
+        mapRef.current?.panTo([latitude, longitude]);
         setGpsStatus({
           loading: false,
           lat: latitude,
           lon: longitude,
-          accuracy_m: Math.round(accuracy),
+          accuracy_m: Math.max(1, Math.round(accuracy)),
           error: '',
           isManual: false,
         });
-        requestRouteComparison(coordStr, dest, hour);
+        if (coordinates(dest)) requestRouteComparison(coordStr, dest, hour);
       },
       (err) => {
         const deniedMsg =
           err.code === err.PERMISSION_DENIED
-            ? 'Location permission was denied. Live journey monitoring requires device GPS access. Retry permission or choose a manual starting point below.'
+            ? 'Location permission was denied. Enable location permission in browser settings and retry. Manual coordinates cannot enable live monitoring.'
             : `Unable to read GPS location (${err.message}).`;
         setGpsStatus({
           loading: false,
@@ -417,6 +485,7 @@ export default function MapPage({ onTriggerSOS }) {
 
   function openJourneySetup() {
     if (!user || !getAuthToken()) {
+      pendingSetupRef.current = true;
       setShowAuthModal(true);
       return;
     }
@@ -424,25 +493,31 @@ export default function MapPage({ onTriggerSOS }) {
     setShowSetupModal(true);
     requestBrowserGps();
     loadContacts();
+    apiFetch('/api/journey-readiness').then(setReadiness).catch((err) => setStatusMessage(err.message));
   }
 
   async function confirmAndStartJourney(e) {
     e.preventDefault();
-    const origParts = origin.split(',').map((s) => parseFloat(s.trim()));
-    const destParts = dest.split(',').map((s) => parseFloat(s.trim()));
-    if (origParts.some(Number.isNaN) || destParts.some(Number.isNaN)) {
-      setStatusMessage('Please enter valid origin and destination coordinates.');
+    if (startingJourney || !consentConfirmed) return;
+    const destParts = coordinates(dest);
+    if (!destParts || !navigator.geolocation) {
+      setStatusMessage('Select your destination and grant GPS access.');
       return;
     }
-
+    setStartingJourney(true);
     try {
+      const fix = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(
+        resolve, reject, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+      ));
+      const origParts = [fix.coords.latitude, fix.coords.longitude];
+      lastPositionRef.current = {lat: origParts[0], lon: origParts[1], accuracy_m: fix.coords.accuracy};
       const created = await apiFetch('/api/journeys', {
         method: 'POST',
         body: JSON.stringify({
           start_lat: origParts[0],
           start_lon: origParts[1],
-          start_accuracy_m: gpsStatus.isManual ? null : gpsStatus.accuracy_m || 20,
-          start_is_manual: gpsStatus.isManual,
+          start_accuracy_m: Math.max(1, fix.coords.accuracy),
+          start_is_manual: false,
           dest_lat: destParts[0],
           dest_lon: destParts[1],
           dest_label: destLabel,
@@ -453,6 +528,8 @@ export default function MapPage({ onTriggerSOS }) {
         }),
       });
 
+      // Preserve a CREATED session if starting fails; it can be resumed or cancelled.
+      setActiveJourney(created);
       const started = await apiFetch(`/api/journeys/${created.id}/start`, { method: 'POST' });
       setActiveJourney(started);
       setShowSetupModal(false);
@@ -464,6 +541,8 @@ export default function MapPage({ onTriggerSOS }) {
       setStatusMessage('Safe Journey monitoring started using device GPS.');
     } catch (err) {
       setStatusMessage(err.message);
+    } finally {
+      setStartingJourney(false);
     }
   }
 
@@ -479,22 +558,24 @@ export default function MapPage({ onTriggerSOS }) {
     } else {
       userMarkerRef.current.setLatLng([lat, lon]);
     }
+    if (!mapRef.current.getBounds().pad(-0.2).contains([lat, lon])) {
+      mapRef.current.panTo([lat, lon]);
+    }
   }
 
   function startGpsWatch(journeyId, highAccuracy = true) {
     stopGpsWatch();
     if (!navigator.geolocation) return;
 
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      async (pos) => {
+    lastSentTimeRef.current = 0;
+    const onPosition = async (pos) => {
         const now = Date.now();
-        if (now - lastSentTimeRef.current < adaptiveIntervalMsRef.current) return;
-        lastSentTimeRef.current = now;
-
         const { latitude, longitude, accuracy, speed, heading } = pos.coords;
         lastPositionRef.current = { lat: latitude, lon: longitude, accuracy_m: accuracy };
         updateUserMarker(latitude, longitude);
-
+        if (sendingRef.current || now - lastSentTimeRef.current < adaptiveIntervalMsRef.current) return;
+        sendingRef.current = true;
+        lastSentTimeRef.current = now;
         try {
           const res = await apiFetch(`/api/journeys/${journeyId}/locations`, {
             method: 'POST',
@@ -522,27 +603,30 @@ export default function MapPage({ onTriggerSOS }) {
           if (res.safety_check_timeout_at) {
             setDeviationTimeoutAt(res.safety_check_timeout_at);
           }
+          setCheckReason(res.safety_check_reason);
+          if (!trailRef.current && mapRef.current) trailRef.current = L.polyline([], {color: '#60a5fa', weight: 3, dashArray: '5 7'}).addTo(mapRef.current);
+          trailRef.current?.addLatLng([latitude, longitude]);
           if (res.arrival_detected) {
             setShowArrivalModal(true);
           }
         } catch (err) {
-          if (err.status !== 409) {
-            setStatusMessage(err.message);
-          }
+          if (err.status !== 409) setStatusMessage(err.message);
+          lastSentTimeRef.current = 0;
+        } finally {
+          sendingRef.current = false;
         }
-      },
-      (err) => {
-        setStatusMessage(`GPS watch interrupted: ${err.message}`);
-      },
-      {
-        enableHighAccuracy: highAccuracy,
-        maximumAge: 3000,
-        timeout: 15000,
-      }
-    );
+    };
+    const onError = (err) => setStatusMessage(`GPS interrupted: ${err.message}. Contacts can only see the last known location.`);
+    const options = { enableHighAccuracy: highAccuracy, maximumAge: 0, timeout: 15000 };
+    watchIdRef.current = navigator.geolocation.watchPosition(onPosition, onError, options);
+    // Some devices emit watch events only when moving. Request fresh stationary
+    // fixes too; never relabel a cached location with a new timestamp.
+    gpsPollRef.current = setInterval(() => navigator.geolocation.getCurrentPosition(onPosition, onError, options), 5000);
   }
 
   function stopGpsWatch() {
+    clearInterval(gpsPollRef.current);
+    gpsPollRef.current = null;
     if (watchIdRef.current !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
@@ -565,6 +649,7 @@ export default function MapPage({ onTriggerSOS }) {
     es.addEventListener('escalation', (ev) => {
       const payload = JSON.parse(ev.data);
       setActiveJourney((prev) => (prev ? { ...prev, state: payload.state } : prev));
+      shownEscalationRef.current = journeyId;
       onTriggerSOS({
         coords: lastPositionRef.current,
         escalationResult: payload,
@@ -605,9 +690,16 @@ export default function MapPage({ onTriggerSOS }) {
       if (res.recalculated_route?.coordinates) {
         drawPolyline(res.recalculated_route.coordinates, '#10b981');
       }
-      setStatusMessage('Safety confirmed. Route recalculated from current GPS.');
+      setStatusMessage(res.reroute_error ? `Safety confirmed, but rerouting failed: ${res.reroute_error}` : 'Safety confirmed. Route recalculated from current GPS.');
     };
 
+    // Acknowledge the check-in immediately from the most recent watch fix;
+    // waiting for another GPS acquisition could let a nearly-expired deadline fire.
+    const latest = lastPositionRef.current;
+    if (latest) {
+      await applyConfirm(latest.lat, latest.lon, latest.accuracy_m).catch((err) => setStatusMessage(err.message));
+      return;
+    }
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (pos) =>
@@ -615,11 +707,8 @@ export default function MapPage({ onTriggerSOS }) {
             setStatusMessage(e.message)
           ),
         () => {
-          const fallback = lastPositionRef.current || {
-            lat: activeJourney.start_lat,
-            lon: activeJourney.start_lon,
-            accuracy_m: 25,
-          };
+          const fallback = lastPositionRef.current;
+          if (!fallback) { setStatusMessage('Current GPS is unavailable. Retry GPS to confirm and reroute.'); return; }
           applyConfirm(fallback.lat, fallback.lon, fallback.accuracy_m).catch((e) =>
             setStatusMessage(e.message)
           );
@@ -631,14 +720,24 @@ export default function MapPage({ onTriggerSOS }) {
 
   async function handleReportDanger() {
     if (!activeJourney) return;
+    // Send the alert before handing focus to the native dialer.
+    const alertPromise = sendDangerAlert();
+    window.location.assign('tel:112');
+    await alertPromise;
+  }
+
+  async function sendDangerAlert() {
+    if (!activeJourney) return;
     try {
       const pos = lastPositionRef.current;
       const res = await apiFetch(`/api/journeys/${activeJourney.id}/report-danger`, {
         method: 'POST',
         body: JSON.stringify(pos ? { latitude: pos.lat, longitude: pos.lon } : {}),
+        keepalive: true,
       });
       setActiveJourney(res.journey);
       setDeviationTimeoutAt(null);
+      shownEscalationRef.current = activeJourney.id;
       onTriggerSOS({ coords: pos, escalationResult: res });
     } catch (err) {
       setStatusMessage(err.message);
@@ -652,6 +751,7 @@ export default function MapPage({ onTriggerSOS }) {
       stopGpsWatch();
       closeSseStream();
       setActiveJourney(null);
+      trailRef.current?.remove(); trailRef.current = null;
       setShowArrivalModal(false);
       setDeviationTimeoutAt(null);
       setStatusMessage('Safe Journey completed.');
@@ -673,6 +773,7 @@ export default function MapPage({ onTriggerSOS }) {
       stopGpsWatch();
       closeSseStream();
       setActiveJourney(null);
+      trailRef.current?.remove(); trailRef.current = null;
       setDeviationTimeoutAt(null);
       setStatusMessage('Journey monitoring cancelled.');
     } catch (err) {
@@ -758,7 +859,7 @@ export default function MapPage({ onTriggerSOS }) {
     if (coords.some(Number.isNaN)) return;
 
     try {
-      const res = await fetch('/reports', {
+      const res = await apiFetch('/reports', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -768,7 +869,7 @@ export default function MapPage({ onTriggerSOS }) {
           description: reportDesc,
         }),
       });
-      if (res.ok) {
+      if (res.id) {
         setShowReportModal(false);
         setReportDesc('');
         setStatusMessage('Incident report submitted to the administrative review queue.');
@@ -780,7 +881,7 @@ export default function MapPage({ onTriggerSOS }) {
 
   const shortest = routesData?.routes.find((r) => r.label === 'shortest');
   const safest = routesData?.routes.find((r) => r.label === 'lower_predicted_risk');
-  const verifiedContacts = contacts.filter((c) => c.verified);
+  const verifiedContacts = contacts.filter((c) => c.verified && c.notification_enabled !== false);
 
   return (
     <div className="relative flex-1 bg-slate-950 text-slate-100 overflow-hidden" style={{ height: 'calc(100vh - 60px)' }}>
@@ -795,6 +896,12 @@ export default function MapPage({ onTriggerSOS }) {
               </span>
               <button
                 onClick={() => {
+                  if (activeJourney) {
+                    setStatusMessage('Complete or cancel your journey before signing out.');
+                    return;
+                  }
+                  stopGpsWatch();
+                  closeSseStream();
                   clearAuthSession();
                   setUser(null);
                   setContacts([]);
@@ -1046,7 +1153,7 @@ export default function MapPage({ onTriggerSOS }) {
                   >
                     <div className="flex justify-between items-center">
                       <span className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> Recommended Safe Route
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> Lower Predicted Risk Route
                       </span>
                       <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                         {Math.round((safest.estimated_duration_s || 0) / 60)} min
@@ -1080,6 +1187,16 @@ export default function MapPage({ onTriggerSOS }) {
                   </span>
                 </div>
 
+                {activeJourney.state === 'CREATED' && <button className="w-full py-2 bg-emerald-700 rounded" onClick={async () => {
+                  try {
+                    if (!navigator.geolocation) throw new Error('GPS is required for live monitoring.');
+                    await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, {enableHighAccuracy: true, maximumAge: 0, timeout: 15000}));
+                    const started = await apiFetch(`/api/journeys/${activeJourney.id}/start`, {method: 'POST'});
+                    setActiveJourney(started); setShowSetupModal(false);
+                    startGpsWatch(started.id); openSseStream(started.id);
+                  } catch (err) { setStatusMessage(err.message); }
+                }}>Resume planned journey</button>}
+                <p className="text-[11px] text-amber-300">Keep this page open. Blue dashes show your actual GPS trail; green shows the planned route. Background tracking is not guaranteed.</p>
                 <div className="text-[11px] text-slate-300 space-y-1">
                   <div className="flex justify-between">
                     <span className="text-slate-400">Distance to Route:</span>
@@ -1358,7 +1475,7 @@ export default function MapPage({ onTriggerSOS }) {
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={confirmAndStartJourney}
-            className="max-w-md w-full bg-slate-900 border border-slate-700 rounded-lg p-6 shadow-2xl space-y-4 text-xs"
+            className="max-w-md w-full max-h-[90vh] overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg p-6 shadow-2xl space-y-4 text-xs"
           >
             <div className="flex justify-between items-center">
               <h3 className="text-sm font-bold text-white">Confirm Safe Journey Setup</h3>
@@ -1367,62 +1484,42 @@ export default function MapPage({ onTriggerSOS }) {
               </button>
             </div>
 
-            <div className="p-3 rounded bg-slate-950 border border-slate-800 space-y-1.5">
-              <div className="font-semibold text-white flex items-center justify-between">
-                <span>1. Starting Location</span>
-                <button
-                  type="button"
-                  onClick={requestBrowserGps}
-                  className="text-blue-400 hover:underline cursor-pointer"
-                >
-                  Retry GPS
-                </button>
+            {statusMessage && <p role="status" className="text-amber-300">{statusMessage}</p>}
+            <div className="p-3 rounded bg-slate-950 border border-slate-800 space-y-2">
+              <div className="font-semibold">1. Where are you going?</div>
+              <div className="flex gap-2">
+                <input aria-label="Search journey destination" value={geoQuery} onChange={(e) => setGeoQuery(e.target.value)} placeholder="Search a place or address" className="min-w-0 flex-1 bg-slate-800 rounded p-2" />
+                <button type="button" disabled={geoLoading} onClick={searchDestination} className="p-2 bg-blue-800 rounded">{geoLoading ? 'Searching…' : 'Find'}</button>
               </div>
-              {gpsStatus.loading && <p className="text-slate-400">Requesting device GPS location...</p>}
-              {gpsStatus.error && (
-                <div className="space-y-1.5">
-                  <p className="text-amber-300">{gpsStatus.error}</p>
-                  <button
-                    type="button"
-                    onClick={() => setGpsStatus((g) => ({ ...g, isManual: true, error: '' }))}
-                    className="px-2.5 py-1 rounded bg-slate-800 border border-slate-700 text-slate-200 cursor-pointer"
-                  >
-                    Use Manual Starting Point (Not Live GPS)
-                  </button>
-                </div>
-              )}
-              {gpsStatus.lat && !gpsStatus.isManual && (
-                <p className="text-emerald-400 font-mono">
-                  Live GPS acquired: {gpsStatus.lat.toFixed(5)}, {gpsStatus.lon.toFixed(5)} (~{gpsStatus.accuracy_m}m accuracy)
-                </p>
-              )}
-              {gpsStatus.isManual && (
-                <p className="text-amber-300">
-                  Manual starting point selected ({origin}) — not live GPS.
-                </p>
-              )}
+              <div className="max-h-28 overflow-y-auto">
+                {geoResults.map((g, i) => <button key={i} type="button" className="block w-full text-left p-2 hover:bg-slate-800" onClick={() => {
+                  const value = `${g.lat}, ${g.lon}`;
+                  setDest(value); setDestLabel(g.display_name); setGeoResults([]);
+                  if (coordinates(origin)) requestRouteComparison(origin, value, hour);
+                }}>{g.display_name}</button>)}
+              </div>
+              <label className="block text-slate-400">Destination coordinates (or select a search result)
+                <input required aria-label="Journey destination coordinates" value={dest} onChange={(e) => {setDest(e.target.value); setDestLabel(''); setRoutesData(null);}} placeholder="Latitude, longitude" className="w-full bg-slate-800 rounded p-2 mt-1" />
+              </label>
+              <p>{destLabel}</p>
             </div>
-
-            <div className="p-3 rounded bg-slate-950 border border-slate-800 space-y-1">
-              <div className="font-semibold text-white">2. Destination &amp; Route</div>
-              <p className="text-slate-300">
-                {destLabel} ({dest})
-              </p>
-              {safest && (
-                <p className="text-slate-400">
-                  Selected: {selectedRoute === 'safest' ? 'Recommended Safe Route' : 'Shortest Route'} (
-                  {(
-                    (selectedRoute === 'safest' ? safest : shortest)?.total_distance_m / 1000
-                  ).toFixed(2)}{' '}
-                  km, ~
-                  {Math.round(
-                    ((selectedRoute === 'safest' ? safest : shortest)?.estimated_duration_s || 0) / 60
-                  )}{' '}
-                  min)
-                </p>
-              )}
+            <div className="p-3 rounded bg-slate-950 border border-slate-800 space-y-2">
+              <div className="flex justify-between font-semibold"><span>2. Allow GPS &amp; choose a route</span><button type="button" onClick={requestBrowserGps} className="text-blue-300">{gpsStatus.loading ? 'Locating…' : 'Use my location'}</button></div>
+              {gpsStatus.error && <p className="text-amber-300">{gpsStatus.error}</p>}
+              {gpsStatus.lat !== null && <p className="text-emerald-300">Current GPS: {gpsStatus.lat.toFixed(5)}, {gpsStatus.lon.toFixed(5)} (±{gpsStatus.accuracy_m}m)</p>}
+              <button type="button" disabled={loadingRoutes || !coordinates(dest) || gpsStatus.lat === null} onClick={() => requestRouteComparison()} className="w-full p-2 rounded bg-blue-800 disabled:opacity-50">{loadingRoutes ? 'Finding road routes…' : 'Compare road routes'}</button>
+              {routesData?.routes.map((r) => <label key={r.label} className="block cursor-pointer p-2 rounded border border-slate-700">
+                <input type="radio" name="journeyRoute" checked={selectedRoute === (r.label === 'shortest' ? 'shortest' : 'safest')} onChange={() => drawSelectedRoute(routesData, r.label === 'shortest' ? 'shortest' : 'safest')} />{' '}
+                {r.label === 'shortest' ? 'Shortest' : 'Lower predicted risk'} · {(r.total_distance_m / 1000).toFixed(2)} km · {Math.ceil(r.estimated_duration_s / 60)} min
+              </label>)}
+              <p className="text-slate-400">Road-based environmental risk estimates are not a guarantee of safety.</p>
             </div>
-
+            {readiness && <div className="text-amber-300 space-y-1">
+              {!readiness.routing_ready && <p>Routing unavailable: the server needs a scored OSM road graph.</p>}
+              {!readiness.sms_ready && <p>SMS is not configured. Contacts will NOT receive automatic alerts.</p>}
+              {!readiness.live_sharing_ready && <p>Live sharing needs a public server URL. Only static location pins can be sent.</p>}
+              <p>{readiness.warning}</p>
+            </div>}
             <div className="p-3 rounded bg-slate-950 border border-slate-800 space-y-1">
               <div className="font-semibold text-white">
                 3. Verified Emergency Contacts ({verifiedContacts.length})
@@ -1457,16 +1554,16 @@ export default function MapPage({ onTriggerSOS }) {
                 className="mt-0.5 accent-blue-500"
               />
               <span>
-                I understand and authorize live journey monitoring and automatic emergency escalation if I do not respond to a route deviation safety check.
+                I understand and authorize live journey monitoring and automatic location sharing with verified contacts if I do not respond to a route-deviation or unusual-stop check-in. If I report danger, open my device SOS dialer. Service configuration above determines whether alerts can be dispatched.
               </span>
             </label>
 
             <button
               type="submit"
-              disabled={!consentConfirmed || (!gpsStatus.lat && !gpsStatus.isManual)}
+              disabled={startingJourney || !consentConfirmed || gpsStatus.lat === null || !coordinates(dest) || !routesData || loadingRoutes}
               className="w-full py-2.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 font-semibold text-white cursor-pointer"
             >
-              Confirm &amp; Start Monitoring
+              {startingJourney ? 'Starting…' : 'Confirm & Start Monitoring'}
             </button>
           </form>
         </div>
@@ -1482,7 +1579,7 @@ export default function MapPage({ onTriggerSOS }) {
             <div className="text-center space-y-1.5">
               <h3 className="text-base font-bold text-white">Safety Check</h3>
               <p className="text-xs text-slate-200">
-                Your location appears to be away from your planned route. Are you safe?
+                {checkReason === 'UNUSUAL_STOP' ? 'You appear to have stopped for an unusually long time.' : 'Your location appears to be away from your planned route.'} Are you safe?
               </p>
               <p className="text-[11px] text-amber-300">
                 Emergency escalation will start automatically if you do not respond

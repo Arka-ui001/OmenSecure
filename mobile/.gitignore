@@ -1,0 +1,12 @@
+node_modules/
+.expo/
+dist/
+android/
+ios/
+.env
+.env.*.local
+*.keystore
+*.p12
+*.mobileprovision
+google-services.json
+GoogleService-Info.plist

@@ -6,6 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from api.models import JourneyEvent, JourneyState, SafeJourney
+from api.services.push_service import enqueue_journey_event
 
 TERMINAL_STATES = {JourneyState.COMPLETED, JourneyState.CANCELLED}
 ACTIVE_SESSION_STATES = {
@@ -102,6 +103,7 @@ def transition_journey(
         created_at=now,
     )
     db.add(event)
+    enqueue_journey_event(db, journey, event)
     return journey
 
 
@@ -123,4 +125,5 @@ def record_journey_event(
         created_at=datetime.now(timezone.utc),
     )
     db.add(event)
+    enqueue_journey_event(db, journey, event)
     return event

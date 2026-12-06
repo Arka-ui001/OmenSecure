@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
+import { apiFetch, getStoredUser } from '../api/client';
+import { Link } from 'react-router-dom';
 import {
   Inbox,
   Clock,
@@ -8,9 +10,10 @@ import {
   ShieldAlert,
   Scale,
   Activity,
-  FlaskConical,
   ListChecks,
 } from 'lucide-react';
+
+const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 const DURGAPUR_CENTER = [23.5204, 87.3119];
 
@@ -21,16 +24,18 @@ export default function AdminPage() {
   const hotspotCirclesRef = useRef(null);
 
   const [reports, setReports] = useState([]);
+  const [incidents, setIncidents] = useState([]);
+  const [adminError, setAdminError] = useState('');
   const [hotspots, setHotspots] = useState([]);
   const [filter, setFilter] = useState('all');
   const [anomalyInfo, setAnomalyInfo] = useState({
-    status: 'Normal',
-    message: 'Median Absolute Deviation (MAD) monitoring within normal variance threshold across municipal sectors.',
+    status: 'Not checked',
+    message: 'Run a check using report counts from the last seven UTC days.',
     flagged: false,
   });
 
   useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) return;
+    if (getStoredUser()?.role !== 'admin' || !mapContainerRef.current || mapRef.current) return;
 
     const map = L.map(mapContainerRef.current, { zoomControl: false }).setView(DURGAPUR_CENTER, 12);
     L.control.zoom({ position: 'bottomright' }).addTo(map);
@@ -55,12 +60,14 @@ export default function AdminPage() {
 
   async function fetchAdminData() {
     try {
-      const [repRes, hotRes] = await Promise.all([
-        fetch('/reports'),
+      const [repRes, hotRes, incidentRows] = await Promise.all([
+        apiFetch('/reports'),
         fetch('/hotspots?min_cluster_size=2'),
+        apiFetch('/api/admin/incidents'),
       ]);
-      if (repRes.ok) {
-        const repData = await repRes.json();
+      setIncidents(incidentRows); setAdminError('');
+      if (repRes) {
+        const repData = repRes;
         setReports(repData);
         renderMarkers(repData);
       }
@@ -70,7 +77,7 @@ export default function AdminPage() {
         renderHotspots(hotData.hotspots || []);
       }
     } catch (err) {
-      console.error('Admin fetch error:', err);
+      setAdminError(err.message);
     }
   }
 
@@ -92,8 +99,8 @@ export default function AdminPage() {
       })
         .bindPopup(
           `<div class="text-xs font-sans text-slate-900">
-            <b>${r.category}</b> (${r.status})<br/>
-            ${r.description}<br/>
+            <b>${escapeHtml(r.category)}</b> (${escapeHtml(r.status)})<br/>
+            ${escapeHtml(r.description)}<br/>
             <span class="text-slate-500">${r.lat.toFixed(4)}, ${r.lon.toFixed(4)}</span>
           </div>`
         )
@@ -126,19 +133,23 @@ export default function AdminPage() {
 
   async function updateStatus(id, status) {
     try {
-      const res = await fetch(`/reports/${id}/status`, {
+      const res = await apiFetch(`/reports/${id}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
       });
-      if (res.ok) fetchAdminData();
+      if (res.id) fetchAdminData();
     } catch (err) {
-      console.error('Status update failed:', err);
+      setAdminError(err.message);
     }
   }
 
   async function runAnomalyCheck() {
-    const counts = [4, 5, 3, 4, 4, 18, 5];
+    const counts = Array.from({length: 7}, (_, i) => {
+      const start = new Date(); start.setUTCHours(0, 0, 0, 0); start.setUTCDate(start.getUTCDate() - (6 - i));
+      const end = new Date(start.getTime() + 86400000);
+      return reports.filter(r => new Date(r.created_at) >= start && new Date(r.created_at) < end).length;
+    });
     try {
       const res = await fetch('/anomalies/check', {
         method: 'POST',
@@ -147,6 +158,7 @@ export default function AdminPage() {
       });
       if (res.ok) {
         const data = await res.json();
+        if (data.anomalies.length === 0) setAnomalyInfo({status: 'No anomalies detected', message: 'No statistical surge detected in the last seven UTC daily report counts.', flagged: false});
         if (data.anomalies.length > 0) {
           setAnomalyInfo({
             status: `${data.anomalies.length} Flagged`,
@@ -160,27 +172,12 @@ export default function AdminPage() {
     }
   }
 
-  async function seedSampleReports() {
-    const samples = [
-      { category: 'Poor / Broken Street Lighting', lat: 23.538, lon: 87.299, description: 'Unlit section near City Centre perimeter with defective street lamps.' },
-      { category: 'Eve Teasing / Verbal Harassment', lat: 23.539, lon: 87.3, description: 'Group harassing pedestrians near the bus depot transit path.' },
-      { category: 'Stalking / Following', lat: 23.5375, lon: 87.2985, description: 'Suspicious individual tailing pedestrians toward residential sector.' },
-      { category: 'Unsafe Crowd / Drinking in Public', lat: 23.504, lon: 87.319, description: 'Public drinking and aggressive behavior near Station underpass.' },
-      { category: 'Deserted / Isolated Stretch', lat: 23.518, lon: 87.33, description: 'Isolated road section after 8 PM with zero active commercial frontage.' },
-    ];
-    for (const s of samples) {
-      await fetch('/reports', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(s),
-      });
-    }
-    fetchAdminData();
-  }
 
-  const pendingCount = reports.filter((r) => r.status === 'Pending').length;
-  const validatedCount = reports.filter((r) => r.status === 'Validated').length;
-  const filtered = filter === 'all' ? reports : reports.filter((r) => r.status === filter);
+  const pendingCount = reports.filter(r => r.status === 'Pending').length;
+  const validatedCount = reports.filter(r => r.status === 'Validated').length;
+  const filtered = filter === 'all' ? reports : reports.filter(r => r.status === filter);
+
+  if (getStoredUser()?.role !== 'admin') return <div className="p-10 text-slate-100 bg-slate-950">Administrator sign-in is required. <Link to="/map" className="underline">Sign in on the map</Link>. Access is enforced by the API.</div>;
 
   return (
     <div className="bg-slate-950 text-slate-100 flex-1">
@@ -192,15 +189,14 @@ export default function AdminPage() {
               Jurisdiction: Durgapur, West Bengal (NCRB 2023 Table 3A.2 Baseline)
             </p>
           </div>
-          <button
-            onClick={seedSampleReports}
-            className="px-3.5 py-2 rounded-md bg-[#1E4B8F] hover:bg-blue-700 text-xs font-semibold text-white flex items-center gap-2 self-start sm:self-auto transition cursor-pointer"
-          >
-            <FlaskConical className="w-3.5 h-3.5" />
-            <span>Seed Verification Incidents</span>
-          </button>
         </div>
 
+        {adminError && <p role="alert" className="text-amber-300">{adminError}</p>}
+        <section className="p-4 rounded-lg bg-slate-900 border border-slate-700 space-y-2">
+          <h2 className="font-semibold">Emergency operations (no location history)</h2>
+          {incidents.length === 0 && <p className="text-xs text-slate-400">No recent incidents.</p>}
+          {incidents.map(i => <div key={i.id} className="text-xs border-t border-slate-800 pt-2">{i.id} · {i.trigger_type} · {i.status} · {new Date(i.created_at).toLocaleString()}</div>)}
+        </section>
         {/* KPI Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           <div className="p-4 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between">

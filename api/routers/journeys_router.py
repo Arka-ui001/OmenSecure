@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -92,6 +92,7 @@ def _serialize_journey(
         created_at=journey.created_at,
         active_route=_serialize_route(active_route),
         safety_check_timeout_at=open_incident.timeout_at if open_incident else None,
+        safety_check_reason=open_incident.trigger_type.value if open_incident else None,
     )
 
 
@@ -169,6 +170,17 @@ def post_location_update(
     )
 
 
+@router.get("/{journey_id}/locations")
+def get_location_trail(journey_id: str, limit: int = Query(default=500, ge=1, le=1000),
+                       current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    journey = get_owned_journey(db, journey_id, current_user)
+    rows = list(db.scalars(select(JourneyLocation).where(
+        JourneyLocation.journey_id == journey.id, JourneyLocation.is_accurate.is_(True)
+    ).order_by(JourneyLocation.recorded_at.desc()).limit(limit)))
+    return {"locations": [{"latitude": row.latitude, "longitude": row.longitude,
+                           "recorded_at": row.recorded_at} for row in reversed(rows)]}
+
+
 @router.get("/{journey_id}/location/latest")
 def get_latest_location(
     journey_id: str,
@@ -218,6 +230,7 @@ def confirm_safe(
     return {
         "journey": _serialize_journey(db, res["journey"], res["route"]),
         "recalculated_route": _serialize_route(res["route"]),
+        "reroute_error": res["reroute_error"],
     }
 
 

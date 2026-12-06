@@ -4,6 +4,8 @@ from typing import Any
 import networkx as nx
 import osmnx as ox
 
+from api.services.geo import haversine_meters
+
 
 def _is_night(hour: int) -> bool:
     return hour >= 20 or hour < 5
@@ -17,17 +19,26 @@ def _segment_risk(edge_data: dict[str, Any], hour: int) -> float:
     return base
 
 
-def _path_summary(graph: nx.MultiDiGraph, path: list[int], hour: int) -> dict[str, Any]:
+def _path_summary(graph: nx.MultiDiGraph, path: list[int], hour: int, cost: str = "length") -> dict[str, Any]:
     coords = []
     segments = []
     total_length = 0.0
     weighted_risk_sum = 0.0
 
     for u, v in zip(path[:-1], path[1:]):
-        coords.append([graph.nodes[u]["y"], graph.nodes[u]["x"]])
         edge_dict = graph.get_edge_data(u, v)
         # Pick the shortest parallel edge if multiple exist
-        best_edge = min(edge_dict.values(), key=lambda d: float(d.get("length", 1.0)))
+        best_edge = min(edge_dict.values(), key=lambda d: float(d.get(cost, 1.0)))
+        geometry = best_edge.get("geometry")
+        points = [[y, x] for x, y in geometry.coords] if geometry is not None else [
+            [graph.nodes[u]["y"], graph.nodes[u]["x"]],
+            [graph.nodes[v]["y"], graph.nodes[v]["x"]],
+        ]
+        # Edge geometry may be stored in the opposite orientation.
+        origin = graph.nodes[u]
+        if haversine_meters(*points[-1], origin["y"], origin["x"]) < haversine_meters(*points[0], origin["y"], origin["x"]):
+            points.reverse()
+        coords.extend(points if not coords else points[1:])
         length = float(best_edge.get("length", 1.0))
         risk = _segment_risk(best_edge, hour)
         total_length += length
@@ -67,6 +78,13 @@ def compare_routes(
     orig_node = ox.nearest_nodes(graph, start_lon, start_lat)
     dest_node = ox.nearest_nodes(graph, end_lon, end_lat)
 
+    for node, lat, lon in [(orig_node, start_lat, start_lon), (dest_node, end_lat, end_lon)]:
+        if haversine_meters(lat, lon, graph.nodes[node]["y"], graph.nodes[node]["x"]) > 200:
+            raise ValueError("Location is outside supported road coverage (more than 200m from the road graph).")
+    if orig_node == dest_node:
+        raise ValueError("Origin and destination are too close to plan a road route.")
+    # Do not mutate the shared cached graph: requests can use different travel hours.
+    graph = graph.copy()
     # Set dynamic edge costs for this hour
     for _, _, _, data in graph.edges(keys=True, data=True):
         length = float(data.get("length", 1.0))
@@ -81,6 +99,6 @@ def compare_routes(
         "night_mode_active": _is_night(hour),
         "routes": [
             {"label": "shortest", **_path_summary(graph, shortest_path, hour)},
-            {"label": "lower_predicted_risk", **_path_summary(graph, safest_path, hour)},
+            {"label": "lower_predicted_risk", **_path_summary(graph, safest_path, hour, "safe_cost")},
         ],
     }

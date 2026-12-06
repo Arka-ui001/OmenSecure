@@ -28,7 +28,9 @@ def fetch_city_data(city_key: str = ACTIVE_CITY) -> None:
     DATA_PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
 
     print(f"Downloading road network for '{place_query}'...")
-    graph = ox.graph_from_place(place_query, network_type="all", simplify=True)
+    if "lit" not in ox.settings.useful_tags_way:
+        ox.settings.useful_tags_way = [*ox.settings.useful_tags_way, "lit"]
+    graph = ox.graph_from_place(place_query, network_type="walk", simplify=True)
     graph_path = DATA_PROCESSED_DIR / f"{city_key}_graph.graphml"
     ox.save_graphml(graph, filepath=graph_path)
     print(f"Saved road graph ({len(graph.nodes)} nodes, {len(graph.edges)} edges) -> {graph_path}")

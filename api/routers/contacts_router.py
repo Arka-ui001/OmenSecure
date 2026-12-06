@@ -27,6 +27,7 @@ def _to_contact_response(c: EmergencyContact) -> ContactResponse:
         phone=c.phone,
         relationship_label=c.relationship_label,
         verified=c.verified,
+        notification_enabled=c.notification_enabled,
         verified_at=c.verified_at,
         created_at=c.created_at,
     )
@@ -84,6 +85,7 @@ def create_contact(
         phone=payload.phone,
         relationship_label=payload.relationship_label.strip() if payload.relationship_label else None,
         verified=False,
+        notification_enabled=payload.notification_enabled,
     )
     sms_status = _issue_verification_otp(contact)
     db.add(contact)
@@ -154,6 +156,8 @@ def update_contact(
     if not contact or contact.user_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Emergency contact not found")
 
+    if payload.notification_enabled is not None:
+        contact.notification_enabled = payload.notification_enabled
     if payload.name is not None:
         contact.name = payload.name.strip()
     if payload.relationship_label is not None:
