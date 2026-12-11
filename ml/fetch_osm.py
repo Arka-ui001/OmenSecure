@@ -30,7 +30,15 @@ def fetch_city_data(city_key: str = ACTIVE_CITY) -> None:
     print(f"Downloading road network for '{place_query}'...")
     if "lit" not in ox.settings.useful_tags_way:
         ox.settings.useful_tags_way = [*ox.settings.useful_tags_way, "lit"]
-    graph = ox.graph_from_place(place_query, network_type="walk", simplify=True)
+    center_point = cfg.get("center", (23.5204, 87.3119))
+    radius_m = cfg.get("radius_m", 7000)
+    use_point_fallback = False
+    try:
+        graph = ox.graph_from_place(place_query, network_type="walk", simplify=True)
+    except TypeError:
+        use_point_fallback = True
+        print(f"  Place polygon unavailable; downloading {radius_m}m walking network around {center_point}...")
+        graph = ox.graph_from_point(center_point, dist=radius_m, network_type="walk", simplify=True)
     graph_path = DATA_PROCESSED_DIR / f"{city_key}_graph.graphml"
     ox.save_graphml(graph, filepath=graph_path)
     print(f"Saved road graph ({len(graph.nodes)} nodes, {len(graph.edges)} edges) -> {graph_path}")
@@ -38,7 +46,11 @@ def fetch_city_data(city_key: str = ACTIVE_CITY) -> None:
     poi_frames = []
     for category, tags in POI_GROUPS.items():
         try:
-            gdf = ox.features_from_place(place_query, tags=tags)
+            gdf = (
+                ox.features_from_point(center_point, tags=tags, dist=radius_m)
+                if use_point_fallback
+                else ox.features_from_place(place_query, tags=tags)
+            )
             if gdf.empty:
                 continue
             gdf = gdf[["geometry"]].copy()
