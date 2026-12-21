@@ -27,6 +27,8 @@ from api.routers.contacts_router import router as contacts_router
 from api.routers.journeys_router import router as journeys_router
 from api.routers.shares_router import router as shares_router
 from api.routers.mobile_router import router as mobile_router
+from api.routers.webhooks_router import router as webhooks_router
+from api.services.escalation_service import delivery_loop
 from api.services.monitor_scheduler import monitor_loop
 from api.services.push_service import push_loop, enqueue_push
 from api.services.realtime import event_bus
@@ -69,14 +71,15 @@ async def lifespan(app: FastAPI):
     event_bus.bind_loop(asyncio.get_running_loop())
     stop_event = asyncio.Event()
     monitor_task = asyncio.create_task(monitor_loop(stop_event))
+    delivery_task = asyncio.create_task(delivery_loop(stop_event))
     push_task = asyncio.create_task(push_loop(stop_event))
     try:
         yield
     finally:
         stop_event.set()
-        for task in (monitor_task, push_task):
+        for task in (monitor_task, delivery_task, push_task):
             task.cancel()
-        await asyncio.gather(monitor_task, push_task, return_exceptions=True)
+        await asyncio.gather(monitor_task, delivery_task, push_task, return_exceptions=True)
 
 
 app = FastAPI(
@@ -95,6 +98,7 @@ app.include_router(contacts_router)
 app.include_router(journeys_router)
 app.include_router(shares_router)
 app.include_router(mobile_router)
+app.include_router(webhooks_router)
 
 
 class RouteRequest(BaseModel):
@@ -128,36 +132,11 @@ def _serve_spa_or_fallback(fallback_file: str):
     spa_index = FRONTEND_DIST_DIR / "index.html"
     if spa_index.exists():
         html = spa_index.read_text(encoding="utf-8")
-        # Local handoff only: archives are ignored and not deployed with source.
-        # Same-origin download avoids relying on a second preview gateway/port.
-        if (BASE_DIR / "deliverables" / "OMEN-SECURE-source.zip").is_file():
-            download_link = (
-                '<a href="/download-source" target="_blank" rel="noopener noreferrer" '
-                'style="position:fixed;bottom:18px;'
-                'left:18px;z-index:99999;padding:14px 18px;background:#1E4B8F;'
-                'color:white;border-radius:10px;font:600 14px sans-serif;'
-                'box-shadow:0 3px 12px #0004">Download ZIP ↗ (new tab)</a>'
-            )
-            html = html.replace("</body>", download_link + "</body>")
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
     fallback_path = WEB_DIR / fallback_file
     if fallback_path.exists():
         return HTMLResponse(fallback_path.read_text(encoding="utf-8"))
     raise HTTPException(status_code=404, detail=f"{fallback_file} not found")
-
-
-@app.get("/download-source", include_in_schema=False)
-def download_source():
-    """Serve only the explicitly packaged, credential-free handoff archive."""
-    archive = BASE_DIR / "deliverables" / "OMEN-SECURE-source.zip"
-    if not archive.is_file():
-        raise HTTPException(status_code=404, detail="Source archive not packaged on this server")
-    return FileResponse(
-        archive,
-        media_type="application/zip",
-        filename="OMEN-SECURE-source.zip",
-        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
-    )
 
 
 @app.get("/favicon.svg")

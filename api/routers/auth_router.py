@@ -1,6 +1,6 @@
 """Authentication endpoints (register, login, profile)."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -8,6 +8,7 @@ from api.auth import create_access_token, get_current_user, hash_password, verif
 from api.database import get_db
 from api.models import User
 from api.schemas import AuthResponse, LoginRequest, RegisterRequest, UserResponse
+from api.services.rate_limit import client_ip, enforce_rate_limit
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
@@ -25,7 +26,15 @@ def _to_user_response(user: User) -> UserResponse:
 
 
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
+def register_user(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    enforce_rate_limit(
+        db,
+        scope="auth_register_ip",
+        subject=client_ip(request),
+        limit=20,
+        window_seconds=60,
+        detail="Too many registration attempts. Please wait a minute before trying again.",
+    )
     normalized_email = payload.email.strip().lower()
     existing = db.scalar(select(User).where(User.email == normalized_email))
     if existing:
@@ -50,8 +59,24 @@ def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/login", response_model=AuthResponse)
-def login_user(payload: LoginRequest, db: Session = Depends(get_db)):
+def login_user(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
     normalized_email = payload.email.strip().lower()
+    enforce_rate_limit(
+        db,
+        scope="auth_login_ip",
+        subject=client_ip(request),
+        limit=20,
+        window_seconds=60,
+        detail="Too many sign-in attempts from this network. Please wait before trying again.",
+    )
+    enforce_rate_limit(
+        db,
+        scope="auth_login_email",
+        subject=normalized_email,
+        limit=8,
+        window_seconds=60,
+        detail="Too many sign-in attempts for this account. Please wait a minute before trying again.",
+    )
     user = db.scalar(select(User).where(User.email == normalized_email))
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(

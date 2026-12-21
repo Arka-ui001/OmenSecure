@@ -5,6 +5,7 @@ Actual delivery status is derived strictly from the external provider HTTP respo
 """
 
 from dataclasses import dataclass
+import inspect
 from typing import Protocol
 import httpx
 
@@ -18,6 +19,7 @@ class DispatchResult:
     status: NotificationStatus
     provider_message_id: str | None = None
     error_detail: str | None = None
+    retryable: bool = False
 
 
 class SmsProvider(Protocol):
@@ -28,6 +30,42 @@ class CallProvider(Protocol):
     def initiate_call(self, to_phone: str, twiml_url: str | None = None) -> DispatchResult: ...
 
 
+def invoke_sms_provider(
+    provider: SmsProvider,
+    to_phone: str,
+    message: str,
+    *,
+    idempotency_key: str | None = None,
+    status_callback_url: str | None = None,
+) -> DispatchResult:
+    sig = inspect.signature(provider.send_sms)
+    kwargs: dict[str, object] = {}
+    if "idempotency_key" in sig.parameters:
+        kwargs["idempotency_key"] = idempotency_key
+    if "status_callback_url" in sig.parameters:
+        kwargs["status_callback_url"] = status_callback_url
+    return provider.send_sms(to_phone, message, **kwargs)
+
+
+def invoke_call_provider(
+    provider: CallProvider,
+    to_phone: str,
+    *,
+    twiml_url: str | None = None,
+    idempotency_key: str | None = None,
+    status_callback_url: str | None = None,
+) -> DispatchResult:
+    sig = inspect.signature(provider.initiate_call)
+    kwargs: dict[str, object] = {}
+    if "twiml_url" in sig.parameters and twiml_url is not None:
+        kwargs["twiml_url"] = twiml_url
+    if "idempotency_key" in sig.parameters:
+        kwargs["idempotency_key"] = idempotency_key
+    if "status_callback_url" in sig.parameters:
+        kwargs["status_callback_url"] = status_callback_url
+    return provider.initiate_call(to_phone, **kwargs)
+
+
 class TwilioSmsProvider:
     def __init__(self, settings: Settings, http_client: httpx.Client | None = None) -> None:
         self.sid = settings.twilio_account_sid
@@ -35,7 +73,14 @@ class TwilioSmsProvider:
         self.from_number = settings.twilio_from_number
         self._client = http_client
 
-    def send_sms(self, to_phone: str, message: str) -> DispatchResult:
+    def send_sms(
+        self,
+        to_phone: str,
+        message: str,
+        *,
+        idempotency_key: str | None = None,
+        status_callback_url: str | None = None,
+    ) -> DispatchResult:
         if not (self.sid and self.token and self.from_number):
             return DispatchResult(
                 provider_name="twilio",
@@ -45,6 +90,8 @@ class TwilioSmsProvider:
 
         url = f"https://api.twilio.com/2010-04-01/Accounts/{self.sid}/Messages.json"
         data = {"From": self.from_number, "To": to_phone, "Body": message}
+        if status_callback_url:
+            data["StatusCallback"] = status_callback_url
         try:
             if self._client is not None:
                 resp = self._client.post(url, data=data, auth=(self.sid, self.token), timeout=10.0)
@@ -69,12 +116,14 @@ class TwilioSmsProvider:
                 provider_name="twilio",
                 status=NotificationStatus.FAILED,
                 error_detail=f"Twilio HTTP {resp.status_code}: {resp.text[:300]}",
+                retryable=resp.status_code == 429 or resp.status_code >= 500,
             )
         except Exception as exc:
             return DispatchResult(
                 provider_name="twilio",
                 status=NotificationStatus.FAILED,
                 error_detail=f"Twilio request error: {exc}",
+                retryable=True,
             )
 
 
@@ -84,7 +133,14 @@ class WebhookSmsProvider:
         self.token = settings.sms_webhook_token
         self._client = http_client
 
-    def send_sms(self, to_phone: str, message: str) -> DispatchResult:
+    def send_sms(
+        self,
+        to_phone: str,
+        message: str,
+        *,
+        idempotency_key: str | None = None,
+        status_callback_url: str | None = None,
+    ) -> DispatchResult:
         if not self.url:
             return DispatchResult(
                 provider_name="webhook",
@@ -94,7 +150,11 @@ class WebhookSmsProvider:
         headers = {"Content-Type": "application/json"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
-        payload = {"to": to_phone, "message": message}
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        payload: dict[str, str] = {"to": to_phone, "message": message}
+        if status_callback_url:
+            payload["status_callback_url"] = status_callback_url
         try:
             if self._client is not None:
                 resp = self._client.post(self.url, json=payload, headers=headers, timeout=10.0)
@@ -117,12 +177,14 @@ class WebhookSmsProvider:
                 provider_name="webhook",
                 status=NotificationStatus.FAILED,
                 error_detail=f"Webhook HTTP {resp.status_code}: {resp.text[:300]}",
+                retryable=resp.status_code == 429 or resp.status_code >= 500,
             )
         except Exception as exc:
             return DispatchResult(
                 provider_name="webhook",
                 status=NotificationStatus.FAILED,
                 error_detail=f"Webhook request error: {exc}",
+                retryable=True,
             )
 
 
@@ -143,7 +205,14 @@ class TwilioVoiceCallProvider:
         self.twiml_url = settings.twilio_voice_twiml_url
         self._client = http_client
 
-    def initiate_call(self, to_phone: str, twiml_url: str | None = None) -> DispatchResult:
+    def initiate_call(
+        self,
+        to_phone: str,
+        twiml_url: str | None = None,
+        *,
+        idempotency_key: str | None = None,
+        status_callback_url: str | None = None,
+    ) -> DispatchResult:
         effective_twiml = twiml_url or self.twiml_url
         if not (self.sid and self.token and self.from_number and effective_twiml):
             return DispatchResult(
@@ -153,6 +222,9 @@ class TwilioVoiceCallProvider:
             )
         url = f"https://api.twilio.com/2010-04-01/Accounts/{self.sid}/Calls.json"
         data = {"From": self.from_number, "To": to_phone, "Url": effective_twiml}
+        if status_callback_url:
+            data["StatusCallback"] = status_callback_url
+            data["StatusCallbackEvent"] = ["initiated", "ringing", "answered", "completed"]
         try:
             if self._client is not None:
                 resp = self._client.post(url, data=data, auth=(self.sid, self.token), timeout=10.0)
@@ -171,12 +243,14 @@ class TwilioVoiceCallProvider:
                 provider_name="twilio_voice",
                 status=NotificationStatus.FAILED,
                 error_detail=f"Twilio Voice HTTP {resp.status_code}: {resp.text[:300]}",
+                retryable=resp.status_code == 429 or resp.status_code >= 500,
             )
         except Exception as exc:
             return DispatchResult(
                 provider_name="twilio_voice",
                 status=NotificationStatus.FAILED,
                 error_detail=f"Twilio Voice request error: {exc}",
+                retryable=True,
             )
 
 

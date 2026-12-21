@@ -1,9 +1,13 @@
 """Idempotent emergency escalation workflow for SMS and emergency calling."""
 
-from datetime import datetime, timezone
-from sqlalchemy import select
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from api.database import get_session_factory
 from api.models import (
     EmergencyContact,
     EmergencyNotification,
@@ -22,10 +26,28 @@ from api.services.notifications import (
     SmsProvider,
     get_call_provider,
     get_sms_provider,
+    invoke_call_provider,
+    invoke_sms_provider,
 )
 from api.services.realtime import event_bus
 from api.services.live_share import create_live_share_url
 from api.services.state_machine import TERMINAL_STATES, transition_journey
+from api.settings import get_settings
+
+logger = logging.getLogger("omen.delivery")
+
+
+def _utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _callback_url(provider_name: str) -> str | None:
+    base = get_settings().public_base_url
+    if not base:
+        return None
+    if provider_name in {"twilio", "twilio_voice"}:
+        return f"{base}/api/webhooks/twilio/status"
+    return f"{base}/api/webhooks/delivery-status"
 
 
 def format_emergency_message(
@@ -57,8 +79,9 @@ def execute_escalation(
     actor: str = "USER",
     sms_provider: SmsProvider | None = None,
     call_provider: CallProvider | None = None,
+    dispatch_outbox: bool = True,
 ) -> dict:
-    """Execute emergency escalation once per SafetyIncident (idempotent)."""
+    """Execute emergency escalation once per SafetyIncident (idempotent transactional outbox)."""
     # Recheck state before escalating
     if (journey and journey.state in TERMINAL_STATES) or incident.status in {
         IncidentStatus.CONFIRMED_SAFE,
@@ -117,6 +140,7 @@ def execute_escalation(
 
     sms = sms_provider or get_sms_provider()
     call = call_provider or get_call_provider()
+    max_attempts = max(1, get_settings().delivery_max_attempts)
 
     created_notifications: list[EmergencyNotification] = []
 
@@ -131,6 +155,9 @@ def execute_escalation(
             provider_name="system",
             status=NotificationStatus.FAILED,
             error_detail="No enabled, verified emergency contacts configured for this user.",
+            attempt_count=1,
+            max_attempts=1,
+            idempotency_key=f"{incident.id}:SMS:NO_VERIFIED_CONTACTS",
         )
         db.add(notif)
         created_notifications.append(notif)
@@ -147,7 +174,6 @@ def execute_escalation(
                 created_notifications.append(existing)
                 continue
 
-            res = sms.send_sms(contact.phone, alert_text)
             notif = EmergencyNotification(
                 incident_id=incident.id,
                 journey_id=journey.id if journey else None,
@@ -155,10 +181,12 @@ def execute_escalation(
                 channel=NotificationChannel.SMS,
                 recipient=contact.phone,
                 message_body=alert_text,
-                provider_name=res.provider_name,
-                provider_message_id=res.provider_message_id,
-                status=res.status,
-                error_detail=res.error_detail,
+                provider_name=getattr(sms, "provider_name", get_settings().sms_provider),
+                status=NotificationStatus.PENDING,
+                attempt_count=0,
+                max_attempts=max_attempts,
+                idempotency_key=f"{incident.id}:SMS:{contact.phone}",
+                next_attempt_at=now,
             )
             db.add(notif)
             created_notifications.append(notif)
@@ -166,8 +194,7 @@ def execute_escalation(
     if needs_call:
         if not verified_contacts:
             call = DeviceAssistedCallProvider()
-        # Emergency calling workflow
-        # Cloud providers call trusted contacts, never public emergency short codes.
+        # Emergency calling workflow: cloud providers call trusted contacts, never public emergency short codes.
         # Device-assisted callers open 112 on the user's own phone.
         call_target = verified_contacts[0].phone if verified_contacts and not isinstance(call, DeviceAssistedCallProvider) else "112"
         existing_call = db.scalar(
@@ -180,7 +207,6 @@ def execute_escalation(
         if existing_call:
             created_notifications.append(existing_call)
         else:
-            call_res = call.initiate_call(call_target)
             call_notif = EmergencyNotification(
                 incident_id=incident.id,
                 journey_id=journey.id if journey else None,
@@ -188,15 +214,25 @@ def execute_escalation(
                 channel=NotificationChannel.CALL,
                 recipient=call_target,
                 message_body=f"Emergency call workflow for {call_target}",
-                provider_name=call_res.provider_name,
-                provider_message_id=call_res.provider_message_id,
-                status=call_res.status,
-                error_detail=call_res.error_detail,
+                provider_name="device_assisted" if isinstance(call, DeviceAssistedCallProvider) else get_settings().call_provider,
+                status=NotificationStatus.PENDING,
+                attempt_count=0,
+                max_attempts=1 if isinstance(call, DeviceAssistedCallProvider) else max_attempts,
+                idempotency_key=f"{incident.id}:CALL:{call_target}",
+                next_attempt_at=now,
             )
             db.add(call_notif)
             created_notifications.append(call_notif)
 
     db.flush()
+    if dispatch_outbox:
+        dispatch_pending_notifications(
+            db,
+            incident_id=incident.id,
+            now=now,
+            sms_provider=sms,
+            call_provider=call,
+        )
 
     if journey:
         event_bus.publish(
@@ -227,3 +263,105 @@ def execute_escalation(
         "incident_id": incident.id,
         "notifications": created_notifications,
     }
+
+
+def dispatch_pending_notifications(
+    db: Session,
+    *,
+    incident_id: str | None = None,
+    now: datetime | None = None,
+    sms_provider: SmsProvider | None = None,
+    call_provider: CallProvider | None = None,
+    worker_id: str = "worker",
+    batch_size: int = 20,
+) -> int:
+    """Claim and dispatch due outbox notifications with bounded exponential retry."""
+    current = _utc(now) if now else datetime.now(timezone.utc)
+    stale_claim_cutoff = current - timedelta(seconds=60)
+
+    query = select(EmergencyNotification).where(
+        EmergencyNotification.status.in_([NotificationStatus.PENDING, NotificationStatus.FAILED]),
+        EmergencyNotification.attempt_count < EmergencyNotification.max_attempts,
+        or_(EmergencyNotification.next_attempt_at.is_(None), EmergencyNotification.next_attempt_at <= current),
+        or_(EmergencyNotification.claimed_at.is_(None), EmergencyNotification.claimed_at <= stale_claim_cutoff),
+    )
+    if incident_id is not None:
+        query = query.where(EmergencyNotification.incident_id == incident_id)
+    query = query.order_by(EmergencyNotification.created_at.asc()).limit(batch_size).with_for_update(skip_locked=True)
+
+    due_rows = list(db.scalars(query))
+    if not due_rows:
+        return 0
+
+    sms = sms_provider or get_sms_provider()
+    call = call_provider or get_call_provider()
+    processed = 0
+
+    for row in due_rows:
+        row.claimed_at = current
+        row.claimed_by = worker_id
+        db.flush()
+
+        idem_key = row.idempotency_key or f"{row.incident_id}:{row.channel.value}:{row.recipient}"
+        if row.channel == NotificationChannel.SMS:
+            cb_url = _callback_url(get_settings().sms_provider)
+            res = invoke_sms_provider(
+                sms,
+                row.recipient,
+                row.message_body,
+                idempotency_key=idem_key,
+                status_callback_url=cb_url,
+            )
+        else:
+            effective_call = DeviceAssistedCallProvider() if row.recipient == "112" else call
+            cb_url = None if isinstance(effective_call, DeviceAssistedCallProvider) else _callback_url(get_settings().call_provider)
+            res = invoke_call_provider(
+                effective_call,
+                row.recipient,
+                idempotency_key=idem_key,
+                status_callback_url=cb_url,
+            )
+
+        row.attempt_count += 1
+        row.provider_name = res.provider_name
+        if res.provider_message_id:
+            row.provider_message_id = res.provider_message_id
+        row.status = res.status
+        row.error_detail = res.error_detail
+        row.claimed_at = None
+        row.claimed_by = None
+
+        if res.status == NotificationStatus.DELIVERED:
+            row.delivered_at = current
+            row.next_attempt_at = None
+        elif res.status == NotificationStatus.FAILED and res.retryable and row.attempt_count < row.max_attempts:
+            delay_s = min(300, 15 * (2 ** (row.attempt_count - 1)))
+            row.next_attempt_at = current + timedelta(seconds=delay_s)
+        else:
+            row.next_attempt_at = None
+        processed += 1
+
+    db.flush()
+    return processed
+
+
+async def delivery_loop(stop_event: asyncio.Event) -> None:
+    """Independent outbox worker that dispatches emergency SMS/voice alerts off the monitor/API loops."""
+    worker_id = f"delivery-{uuid4().hex[:8]}"
+    interval = max(1, get_settings().delivery_worker_tick_seconds)
+    while not stop_event.is_set():
+        try:
+            def sweep() -> None:
+                with get_session_factory()() as db:
+                    count = dispatch_pending_notifications(db, worker_id=worker_id)
+                    if count:
+                        db.commit()
+
+            await asyncio.to_thread(sweep)
+        except Exception as exc:
+            logger.warning("Delivery outbox tick error: %s", exc)
+
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval)
+        except asyncio.TimeoutError:
+            pass

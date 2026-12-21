@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from api.database import get_session_factory
@@ -11,11 +11,13 @@ from api.models import (
     IncidentStatus,
     JourneyLocation,
     JourneyState,
+    PasswordReset,
     SafeJourney,
     SafetyIncident,
 )
 from api.services.escalation_service import execute_escalation
 from api.services.notifications import CallProvider, SmsProvider
+from api.services.rate_limit import purge_expired_rate_limits
 from api.services.realtime import event_bus
 from api.services.state_machine import TERMINAL_STATES, transition_journey
 from api.settings import get_settings
@@ -33,6 +35,7 @@ def run_monitor_tick(
     now: datetime | None = None,
     sms_provider: SmsProvider | None = None,
     call_provider: CallProvider | None = None,
+    dispatch_outbox: bool = True,
 ) -> dict[str, int]:
     """Execute one monitoring sweep across all persisted journeys and incidents."""
     settings = get_settings()
@@ -72,6 +75,7 @@ def run_monitor_tick(
             actor="SCHEDULER",
             sms_provider=sms_provider,
             call_provider=call_provider,
+            dispatch_outbox=dispatch_outbox,
         )
         if res.get("escalated") and not res.get("idempotent_replay"):
             escalated_count += 1
@@ -110,15 +114,39 @@ def run_monitor_tick(
                 },
             )
 
-    # 3. Location retention enforcement
+    # 3. Location, incident-coordinate, and auth-housekeeping retention enforcement
     purged_res = db.execute(delete(JourneyLocation).where(JourneyLocation.expires_at <= current))
     purged_count = int(purged_res.rowcount or 0)
+
+    incident_cutoff = current - timedelta(days=max(1, settings.location_retention_days))
+    purged_incidents_res = db.execute(
+        update(SafetyIncident)
+        .where(
+            SafetyIncident.status.in_(
+                [IncidentStatus.CONFIRMED_SAFE, IncidentStatus.RESOLVED, IncidentStatus.CANCELLED]
+            ),
+            SafetyIncident.created_at <= incident_cutoff,
+            SafetyIncident.location_purged_at.is_(None),
+        )
+        .values(trigger_lat=None, trigger_lon=None, location_purged_at=current)
+        .execution_options(synchronize_session="fetch")
+    )
+    purged_incidents = int(purged_incidents_res.rowcount or 0)
+
+    reset_cutoff = current - timedelta(days=7)
+    db.execute(
+        delete(PasswordReset)
+        .where(PasswordReset.expires_at <= reset_cutoff)
+        .execution_options(synchronize_session=False)
+    )
+    purge_expired_rate_limits(db, now=current)
 
     db.commit()
     return {
         "escalated": escalated_count,
         "connection_lost": connection_lost_count,
         "purged_locations": purged_count,
+        "purged_incident_locations": purged_incidents,
     }
 
 
@@ -129,7 +157,7 @@ async def monitor_loop(stop_event: asyncio.Event) -> None:
         try:
             def sweep():
                 with get_session_factory()() as db:
-                    run_monitor_tick(db)
+                    run_monitor_tick(db, dispatch_outbox=False)
             # Blocking DB/provider calls must not freeze SSE and incoming GPS requests.
             await asyncio.to_thread(sweep)
         except Exception as exc:

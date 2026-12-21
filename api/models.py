@@ -70,6 +70,7 @@ class NotificationStatus(str, Enum):
     FAILED = "FAILED"
     DEVICE_ACTION_REQUIRED = "DEVICE_ACTION_REQUIRED"
     NOT_CONFIGURED = "NOT_CONFIGURED"
+    UNKNOWN = "UNKNOWN"
 
 
 class User(Base):
@@ -109,6 +110,9 @@ class EmergencyContact(Base):
     verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     verification_code_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     verification_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verification_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    verification_locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verification_last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -243,9 +247,10 @@ class SafetyIncident(Base):
         default=IncidentStatus.OPEN,
     )
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
-    trigger_lat: Mapped[float] = mapped_column(Float, nullable=False)
-    trigger_lon: Mapped[float] = mapped_column(Float, nullable=False)
+    trigger_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    trigger_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
     location_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    location_purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     timeout_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     safety_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -285,7 +290,15 @@ class EmergencyNotification(Base):
         SAEnum(NotificationStatus, native_enum=False, length=32), nullable=False
     )
     error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
-    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    idempotency_key: Mapped[str | None] = mapped_column(String(160), nullable=True, unique=True)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claimed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_callback_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_callback_raw_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
@@ -362,3 +375,11 @@ class PasswordReset(Base):
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RateLimitBucket(Base):
+    __tablename__ = "rate_limit_buckets"
+    bucket_key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)

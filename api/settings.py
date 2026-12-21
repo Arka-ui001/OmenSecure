@@ -67,6 +67,9 @@ class Settings:
         # Emergency Calling Provider Integration
         self.call_provider: str = os.getenv("CALL_PROVIDER", "device_assisted").strip().lower()
         self.twilio_voice_twiml_url: str = os.getenv("TWILIO_VOICE_TWIML_URL", "")
+        self.delivery_webhook_secret: str = os.getenv("DELIVERY_WEBHOOK_SECRET", "")
+        self.delivery_worker_tick_seconds: int = int(os.getenv("DELIVERY_WORKER_TICK_SECONDS", "5"))
+        self.delivery_max_attempts: int = int(os.getenv("DELIVERY_MAX_ATTEMPTS", "5"))
 
         # Geocoding (Nominatim)
         self.nominatim_user_agent: str = os.getenv(

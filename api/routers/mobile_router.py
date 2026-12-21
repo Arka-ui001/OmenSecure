@@ -6,20 +6,22 @@ from typing import Literal
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select, delete
 from sqlalchemy.orm import Session
 
-from api.auth import get_current_user, hash_password, require_admin
+from api.auth import get_current_user, hash_password, require_admin, verify_password
 from api.database import get_db
 from api.models import (User, SafeJourney, SafetyIncident, IncidentStatus, IncidentTriggerType, JourneyState,
-                        EmergencyNotification, PushDevice, PushMessage, PasswordReset, IncidentReport)
+                        EmergencyContact, EmergencyNotification, JourneyLocation, PushDevice, PushMessage,
+                        PasswordReset, IncidentReport)
 from api.routers.auth_router import _to_user_response
 from api.routers.journeys_router import _serialize_journey
 from api.schemas import LocationUpdateRequest
 from api.services.escalation_service import execute_escalation
 from api.services.journey_service import report_user_danger, _ensure_utc
+from api.services.rate_limit import client_ip, enforce_rate_limit
 from api.services.state_machine import ACTIVE_SESSION_STATES
 from api.services.push_service import enqueue_push
 from api.settings import get_settings
@@ -61,11 +63,28 @@ class ResetPassword(BaseModel):
 
 
 @router.post('/auth/forgot-password', status_code=202)
-def forgot_password(body: ForgotPassword, db: Session = Depends(get_db)):
+def forgot_password(body: ForgotPassword, request: Request, db: Session = Depends(get_db)):
     settings = get_settings()
     if not settings.email_webhook_url:
         raise HTTPException(503, 'Password recovery email service is not configured')
-    user = db.scalar(select(User).where(User.email == str(body.email).strip().lower()).with_for_update())
+    normalized_email = str(body.email).strip().lower()
+    enforce_rate_limit(
+        db,
+        scope='forgot_password_ip',
+        subject=client_ip(request),
+        limit=10,
+        window_seconds=900,
+        detail='Too many password reset requests. Please try again later.',
+    )
+    enforce_rate_limit(
+        db,
+        scope='forgot_password_email',
+        subject=normalized_email,
+        limit=5,
+        window_seconds=900,
+        detail='Too many password reset requests. Please try again later.',
+    )
+    user = db.scalar(select(User).where(User.email == normalized_email).with_for_update())
     if user:
         # Keep only one unused reset credential. Never return or log reset tokens.
         now = datetime.now(timezone.utc)
@@ -89,7 +108,15 @@ def forgot_password(body: ForgotPassword, db: Session = Depends(get_db)):
 
 
 @router.post('/auth/reset-password')
-def reset_password(body: ResetPassword, db: Session = Depends(get_db)):
+def reset_password(body: ResetPassword, request: Request, db: Session = Depends(get_db)):
+    enforce_rate_limit(
+        db,
+        scope='reset_password_ip',
+        subject=client_ip(request),
+        limit=15,
+        window_seconds=900,
+        detail='Too many password reset attempts. Please try again later.',
+    )
     record = db.scalar(select(PasswordReset).where(PasswordReset.token_hash == hashlib.sha256(body.token.encode()).hexdigest()).with_for_update())
     now = datetime.now(timezone.utc)
     if not record or record.used_at or _ensure_utc(record.expires_at) <= now:
@@ -135,6 +162,14 @@ class DeviceRegistration(BaseModel):
 
 @router.post('/devices')
 def register_device(body: DeviceRegistration, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    enforce_rate_limit(
+        db,
+        scope='device_register_user',
+        subject=user.id,
+        limit=20,
+        window_seconds=3600,
+        detail='Too many device registration updates. Please wait before retrying.',
+    )
     db.scalar(select(User).where(User.id == user.id).with_for_update())
     device = db.scalar(select(PushDevice).where(PushDevice.token == body.token).with_for_update())
     if device and device.user_id != user.id:
@@ -193,6 +228,14 @@ def sos(body: EmergencyCreate, user: User = Depends(get_current_user), db: Sessi
     if not incident:
         incident = db.scalar(select(SafetyIncident).where(SafetyIncident.idempotency_key == key))
     if not incident:
+        enforce_rate_limit(
+            db,
+            scope='standalone_sos_create',
+            subject=user.id,
+            limit=10,
+            window_seconds=300,
+            detail='Too many new SOS requests created in a short window. Your active emergency remains open; use the emergency dialer (112) immediately if in danger.',
+        )
         incident = SafetyIncident(user_id=user.id, journey_id=None, trigger_type=IncidentTriggerType.USER_SOS,
                                   status=IncidentStatus.OPEN, idempotency_key=key, trigger_lat=body.latitude,
                                   trigger_lon=body.longitude, location_recorded_at=body.recorded_at)
@@ -250,11 +293,98 @@ def my_reports(user: User = Depends(get_current_user), db: Session = Depends(get
                      IncidentReport.user_id == user.id).order_by(IncidentReport.created_at.desc()).limit(100))]
 
 
+class AccountDeleteRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+    confirm_text: Literal['DELETE']
+
+
+@router.get('/account/export')
+def export_account_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    contacts = [
+        {'id': c.id, 'name': c.name, 'phone': c.phone, 'relationship_label': c.relationship_label,
+         'verified': c.verified, 'notification_enabled': c.notification_enabled, 'created_at': c.created_at}
+        for c in db.scalars(select(EmergencyContact).where(EmergencyContact.user_id == user.id))
+    ]
+    journeys_rows = list(db.scalars(select(SafeJourney).where(SafeJourney.user_id == user.id).order_by(SafeJourney.created_at.desc())))
+    journeys = []
+    for j in journeys_rows:
+        locs = [
+            {'latitude': loc.latitude, 'longitude': loc.longitude, 'accuracy_m': loc.accuracy_m, 'recorded_at': loc.recorded_at}
+            for loc in db.scalars(select(JourneyLocation).where(JourneyLocation.journey_id == j.id).order_by(JourneyLocation.recorded_at.asc()).limit(500))
+        ]
+        journeys.append({
+            'id': j.id, 'state': j.state.value, 'dest_label': j.dest_label,
+            'created_at': j.created_at, 'started_at': j.started_at, 'completed_at': j.completed_at,
+            'locations': locs,
+        })
+    incidents_rows = [
+        {'id': i.id, 'journey_id': i.journey_id, 'trigger_type': i.trigger_type.value,
+         'status': i.status.value, 'trigger_lat': i.trigger_lat, 'trigger_lon': i.trigger_lon,
+         'location_purged_at': i.location_purged_at, 'created_at': i.created_at}
+        for i in db.scalars(select(SafetyIncident).where(SafetyIncident.user_id == user.id).order_by(SafetyIncident.created_at.desc()))
+    ]
+    reports = [
+        {'id': r.id, 'category': r.category, 'description': r.description, 'lat': r.lat, 'lon': r.lon,
+         'status': r.status, 'created_at': r.created_at}
+        for r in db.scalars(select(IncidentReport).where(IncidentReport.user_id == user.id))
+    ]
+    devices = [
+        {'id': d.id, 'platform': d.platform, 'enabled': d.enabled, 'created_at': d.created_at}
+        for d in db.scalars(select(PushDevice).where(PushDevice.user_id == user.id))
+    ]
+    return {
+        'exported_at': datetime.now(timezone.utc),
+        'profile': _to_user_response(user),
+        'contacts': contacts,
+        'journeys': journeys,
+        'incidents': incidents_rows,
+        'reports': reports,
+        'devices': devices,
+    }
+
+
+@router.post('/account/delete')
+def delete_account(body: AccountDeleteRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not verify_password(body.password, user.password_hash):
+        raise HTTPException(401, 'Current password is incorrect')
+
+    db.scalar(select(User).where(User.id == user.id).with_for_update())
+    active_journey = db.scalar(
+        select(SafeJourney).where(
+            SafeJourney.user_id == user.id,
+            SafeJourney.state.in_(list(ACTIVE_SESSION_STATES - {JourneyState.CREATED})),
+        )
+    )
+    active_sos = db.scalar(
+        select(SafetyIncident).where(
+            SafetyIncident.user_id == user.id,
+            SafetyIncident.status == IncidentStatus.ESCALATING,
+        )
+    )
+    if active_journey or active_sos:
+        raise HTTPException(
+            409,
+            'Complete or cancel your active journey and resolve any active emergency before deleting your account.',
+        )
+
+    # Preserve Validated public safety alerts without user linkage; remove unvalidated personal reports.
+    db.execute(delete(IncidentReport).where(IncidentReport.user_id == user.id, IncidentReport.status != 'Validated'))
+    for validated_report in db.scalars(select(IncidentReport).where(IncidentReport.user_id == user.id, IncidentReport.status == 'Validated')):
+        validated_report.user_id = None
+
+    db.execute(delete(PushDevice).where(PushDevice.user_id == user.id))
+    db.execute(delete(PasswordReset).where(PasswordReset.user_id == user.id))
+    db.execute(delete(SafetyIncident).where(SafetyIncident.user_id == user.id))
+    db.delete(user)
+    db.commit()
+    return {'deleted': True, 'message': 'Your account and personal journey, contact, and device records have been deleted.'}
+
+
 @router.get('/resources')
 def resources():
     return {'legal': {
                 'terms': ['OMEN SECURE provides comparative environmental risk evaluations and walking routes using OpenStreetMap data. It is not a guarantee of safety.', 'In immediate danger, contact emergency services directly: 112 (Police), 102 (Ambulance), or 1091 (Women Helpline). App notifications and contact calling depend on permissions, connectivity and external providers.', 'Community reports enter an administrative review queue. Do not submit fraudulent, defamatory or personally identifying content.', 'Background monitoring may be interrupted by force-stop, disabled GPS, revoked permissions, battery restrictions or operating-system policies.'],
-                'privacy': ['Route comparisons are processed by the server. During an explicitly started journey, timestamped GPS readings are stored for up to the configured retention period (default 30 days).', 'Hazard reports are associated with the signed-in submitter so that they can view status. Public area alerts exclude account identifiers. Administrators can review report contents.', 'Emergency SMS/voice providers process contact phone numbers and alert contents. A private live link grants location access until the incident ends or the link expires; anyone you forward it to can use it.', 'Native maps use the device map provider. Push tokens are stored for notification delivery. Lock-screen alerts do not contain GPS coordinates. Disabling push does not cancel server-side SMS escalation.', 'Completing or cancelling a journey ends its monitoring and revokes the live link; already-sent notifications cannot be recalled. No legal compliance certification or guaranteed emergency response is claimed.']},
+                'privacy': ['Route comparisons are processed by the server. During an explicitly started journey, timestamped GPS readings and closed incident coordinates are retained for up to the configured retention period (default 30 days) and then purged.', 'Hazard reports are associated with the signed-in submitter so that they can view status. Public area alerts exclude account identifiers. Administrators can review report contents.', 'Emergency SMS/voice providers process contact phone numbers and alert contents via a transactional delivery outbox. Provider acceptance is not proof of delivery without provider status callbacks. A private live link grants location access until the incident ends or the link expires; anyone you forward it to can use it.', 'Native maps use the device map provider. Push tokens are stored for notification delivery. Lock-screen alerts do not contain GPS coordinates. Disabling push does not cancel server-side SMS escalation.', 'You can export your account data or permanently delete your account (after ending any active journey or emergency) from Profile. Validated public area alerts are anonymized rather than linked to your deleted account. Already-sent external notifications cannot be recalled. No legal compliance certification or guaranteed emergency response is claimed.']},
             'helplines': [{'label': 'Emergency Helpline (Police)', 'number': '112'},
                          {'label': 'Medical Assistance (Ambulance)', 'number': '102'},
                          {'label': 'Women Helpline', 'number': '1091'}],
