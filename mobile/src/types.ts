@@ -107,7 +107,6 @@ export type Tabs = {
   Home: undefined;
   Routes: undefined;
   Journey: undefined;
-  Tools: undefined;
-  Resources: undefined;
+  Support: undefined;
   Profile: undefined;
 };

@@ -128,10 +128,7 @@ export default function Navbar({ onTriggerSOS }) {
           strokeWidth={2.2}
         />
         <span className="text-[16px] sm:text-[17px] tracking-tight">
-          <span className="font-bold">OMEN</span>
-          <span className={`font-light ml-1 ${isDarkSurface ? 'text-slate-300' : 'text-slate-600'}`}>
-            SECURE
-          </span>
+          <span className="font-bold">SURAKSHA</span>
         </span>
       </Link>
 

@@ -671,7 +671,7 @@ def complete_safe_journey(
                 )
             )
         )
-        msg = f"OMEN SECURE Update: {user.name} has completed their Safe Journey ({journey.id}) safely."
+        msg = f"SURAKSHA Update: {user.name} has completed their Safe Journey ({journey.id}) safely."
         for c in contacts:
             res = sms.send_sms(c.phone, msg)
             arrival_notifications.append(

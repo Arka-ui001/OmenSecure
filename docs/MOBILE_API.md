@@ -8,6 +8,8 @@ All private endpoints require `Authorization: Bearer <JWT>`. Native credentials 
 |---|---|---|
 | Register, login, identity | `POST /api/auth/register`, `/login`; `GET /api/auth/me` | Register/login public, identity authenticated. JWT response includes actual user. |
 | Profile/settings | `PATCH /api/account/profile` | Owner; name, phone, arrival preference. |
+| Account data export | `GET /api/account/export` | Owner; exports profile, contacts (no OTP hashes), journeys, locations, incidents, reports, and device metadata (no push tokens). |
+| Account deletion | `POST /api/account/delete` | Owner + current password + `"DELETE"` confirmation; blocked (`409`) while a journey or `ESCALATING` SOS is active. Anonymizes `Validated` alerts and deletes personal records. |
 | Password recovery | `POST /api/auth/forgot-password`, `/reset-password` | Public; configured server email gateway, generic request response, one-use reset code. Resets revoke previous sessions/devices. |
 | Contacts | `GET/POST /api/contacts`; `PATCH/DELETE /api/contacts/{id}` | Owner only. International `+` format; phone changes require re-verification. `notification_enabled` selects trusted recipients. |
 | Verify contact | `POST /api/contacts/{id}/request-verification`, `/verify` | Real provider OTP. Unverified or disabled recipients are excluded from emergency/arrival messages. |
@@ -35,6 +37,7 @@ All private endpoints require `Authorization: Bearer <JWT>`. Native credentials 
 | Resources | `GET /api/resources` | Website's actual 112/102/1091 labels and legal/resource information. No invented partnerships or external resource CMS. |
 | Admin report operations | `GET /reports`; `PATCH /reports/{id}/status` | Server-enforced admin role. Existing web dashboard retained. Review changes enqueue an owner push if registered. |
 | Admin emergency overview | `GET /api/admin/incidents` | Operational IDs/status/type/timestamp only; no full location history. |
+| Delivery callbacks | `POST /api/webhooks/twilio/status`; `POST /api/webhooks/delivery-status` | Signed/authenticated provider callbacks (`X-Twilio-Signature` HMAC-SHA1 or Bearer/HMAC-SHA256 `DELIVERY_WEBHOOK_SECRET`) updating `DELIVERED`/`FAILED`/`UNKNOWN`. |
 | Contact live viewer | `/track#<incident-capability>`; `GET /api/shares/location` | Separate expiring audience-scoped capability, not account authentication. Revoked on incident/journey end; timestamps/staleness shown. |
 
 ## Location body
@@ -58,8 +61,9 @@ Journey transitions and report status changes enqueue database rows in the same 
 
 Lock-screen payloads omit coordinates and contact phone numbers. Notification taps open a native check-in, journey, emergency status or report screen; each screen reconciles actual authenticated backend state. Contacts receive SMS/voice, not unsolicited app push: there is no verified contact-to-app-account subscription model in the existing backend.
 
-## Operational limits
+## Operational limits & abuse-control policy
 
-- The original SMS/voice integration performs provider requests synchronously and records dispatch results; it does not prove delivery without provider callbacks. Slow SMS/voice calls or a server outage can delay other work. A production transactional SMS/voice outbox, callback validation, per-user rate limits, monitoring and load testing remain release hardening, not hidden guarantees.
-- Role provisioning is an operator-only database/admin procedure. Signup always creates `user`, never `admin`. No public role-escalation endpoint was added.
-- Area-alert moderation uses the existing report workflow; there is no separate area-alert CMS. Hazard attachments, turn-by-turn voice navigation, arbitrary destination changes mid-journey, contact app subscriptions, refresh tokens, account deletion/export, and provider-delivery webhooks were not present and are not falsely represented as implemented services.
+- **Transactional outbox & idempotency**: `execute_escalation` writes `PENDING` `EmergencyNotification` rows in the same DB transaction as `SafetyIncident.escalated_at`. `delivery_loop` claims due rows with `FOR UPDATE SKIP LOCKED` and retries transient failures with bounded exponential backoff, sending `Idempotency-Key` (webhook) and `StatusCallback` (Twilio) when `PUBLIC_BASE_URL` is configured. A crash between external provider acceptance and DB commit can still duplicate an external send; exactly-once delivery is not claimed.
+- **Rate limits & OTP protection**: Durable DB-backed rate limits (`rate_limit_buckets`) protect `/api/auth/register`, `/api/auth/login`, `/api/auth/forgot-password`, `/api/auth/reset-password`, `/api/devices`, and contact OTP endpoints. Contact OTP issuance enforces a 60-second resend cooldown, and 5 failed verification attempts lock OTP verification for 15 minutes and invalidate the active code.
+- **Emergency safety policy**: Ordinary throttling never suppresses an already-authorized `report-danger`, `confirm-safe`, idempotent `POST /api/emergencies` replay, or active journey escalation. Rate limiting on `POST /api/emergencies` applies only to creating >10 distinct new standalone SOS incidents within 5 minutes, and directs the user to dial `112` immediately.
+- **Still unimplemented / external**: Role provisioning is operator-only. Hazard attachments, turn-by-turn voice navigation, arbitrary destination changes mid-journey, contact app subscriptions, and refresh tokens are not implemented.

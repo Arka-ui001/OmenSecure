@@ -5,6 +5,7 @@ import type { RootStack } from "../types";
 import {
   Screen,
   Heading,
+  Subheading,
   Copy,
   Button,
   Card,
@@ -36,9 +37,9 @@ export function ResourcesScreen() {
           <Copy>{data.notice}</Copy>
           {data.helplines.map((item) => (
             <Card key={item.number}>
-              <Heading>{item.label}</Heading>
+              <Subheading>{item.label}</Subheading>
               <Button
-                title={`Open dialer — ${item.number}`}
+                title={`Call ${item.number}`}
                 onPress={() =>
                   a.run(() => Linking.openURL(`tel:${item.number}`))
                 }

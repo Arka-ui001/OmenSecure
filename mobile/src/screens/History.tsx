@@ -2,8 +2,10 @@ import React, { useEffect, useState } from "react";
 import {
   Screen,
   Heading,
+  Subheading,
   Copy,
   Button,
+  TextButton,
   Card,
   Notice,
   useAction,
@@ -42,17 +44,19 @@ export function HistoryScreen() {
         </Copy>
       ) : (
         <>
-          <Button
-            secondary
+          <TextButton
             title="Refresh history"
             onPress={() => a.run(() => load())}
           />
           {!journeys.length && (
-            <Copy>No saved journeys were returned by the backend.</Copy>
+            <Copy muted>
+              No past journeys yet. Your completed and ended journeys will
+              appear here.
+            </Copy>
           )}
           {journeys.map((j) => (
             <Card key={j.id}>
-              <Heading>{j.dest_label || "Journey"}</Heading>
+              <Subheading>{j.dest_label || "Journey"}</Subheading>
               <Copy>
                 {j.state} · {new Date(j.created_at).toLocaleString()}
               </Copy>
@@ -60,13 +64,15 @@ export function HistoryScreen() {
             </Card>
           ))}
           {more && (
-            <Button
-              secondary
+            <TextButton
               title="Load older journeys"
               onPress={() => a.run(() => load(true))}
             />
           )}
-          <Heading>Recent safety incidents</Heading>
+          <Subheading>Recent safety incidents</Subheading>
+          {!incidents.length && (
+            <Copy muted>No safety incidents recorded.</Copy>
+          )}
           {incidents.map((i) => (
             <Card key={i.id}>
               <Copy>

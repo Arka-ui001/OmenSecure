@@ -100,8 +100,8 @@ def enqueue_journey_event(db, journey, event):
     messages = {
         'JOURNEY_STARTED': ('Journey started', 'Background location monitoring should now be active.'),
         'DEVIATION_CONFIRMED': ('Are you safe?', 'Your location appears to be away from your planned route. Are you safe?'),
-        'UNUSUAL_STOP_DETECTED': ('Are you safe?', 'An unusually long stop was detected. Open OMEN SECURE to respond.'),
-        'EMERGENCY_ESCALATION_STARTED': ('Emergency escalation', 'Open OMEN SECURE to check actual notification and calling status.'),
+        'UNUSUAL_STOP_DETECTED': ('Are you safe?', 'An unusually long stop was detected. Open SURAKSHA to respond.'),
+        'EMERGENCY_ESCALATION_STARTED': ('Emergency escalation', 'Open SURAKSHA to check actual notification and calling status.'),
         'CONNECTION_LOST_DETECTED': ('Monitoring interrupted', 'Location updates stopped. Check location permission, connectivity, and battery restrictions.'),
         'JOURNEY_COMPLETED': ('Journey completed', 'Monitoring and live location sharing have ended.'),
         'JOURNEY_CANCELLED': ('Journey cancelled', 'Monitoring and live location sharing have ended.'),

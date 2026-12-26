@@ -25,6 +25,26 @@ export function asFix(location: Location.LocationObject): Fix | null {
     heading_deg: heading !== null && heading >= 0 ? heading : null,
   };
 }
+async function timedPosition(
+  accuracy: Location.Accuracy,
+  ms: number,
+): Promise<Location.LocationObject> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Location.getCurrentPositionAsync({ accuracy }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("GPS acquisition timed out.")),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function currentFix(): Promise<Fix> {
   if (!(await Location.hasServicesEnabledAsync()))
     throw new Error("Location services are off. Enable device GPS.");
@@ -33,28 +53,25 @@ export async function currentFix(): Promise<Fix> {
     throw new Error(
       "Precise location permission is needed. Enable it in device settings.",
     );
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let location: Location.LocationObject;
+  let location: Location.LocationObject | null = null;
   try {
-    location = await Promise.race([
-      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () =>
-            reject(
-              new Error(
-                "GPS acquisition timed out. Move to an open area or use the emergency dialer directly.",
-              ),
-            ),
-          15000,
-        );
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
+    location = await timedPosition(Location.Accuracy.High, 5000);
+  } catch {
+    try {
+      location = await timedPosition(Location.Accuracy.Balanced, 7000);
+    } catch {
+      location = await Location.getLastKnownPositionAsync({
+        maxAge: 60000,
+        requiredAccuracy: 100,
+      });
+    }
   }
+  if (!location)
+    throw new Error(
+      "GPS acquisition timed out. Move to an open area or use the emergency dialer directly.",
+    );
   const fix = asFix(location);
-  if (!fix || Date.now() - Date.parse(fix.recorded_at) > 30000)
+  if (!fix || Date.now() - Date.parse(fix.recorded_at) > 60000)
     throw new Error(
       "A fresh accurate GPS reading is not available. Move to an open area and retry.",
     );
@@ -91,9 +108,9 @@ export async function startTracking(session: TrackingSession) {
         pausesUpdatesAutomatically: false,
         showsBackgroundLocationIndicator: true,
         foregroundService: {
-          notificationTitle: "OMEN SECURE journey protection active",
+          notificationTitle: "SURAKSHA journey protection active",
           notificationBody:
-            "Sharing journey GPS with your safety server. Open OMEN SECURE to respond or stop.",
+            "Sharing journey GPS with your safety server. Open SURAKSHA to respond or stop.",
           notificationColor: "#1E4B8F",
           killServiceOnDestroy: false,
         },

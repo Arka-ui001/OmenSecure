@@ -48,8 +48,7 @@ export default function Footer({ onTriggerSOS }) {
             >
               <ShieldCheck className="w-6 h-6 text-blue-300" strokeWidth={2.2} />
               <span className="text-[18px] tracking-tight text-white">
-                <span className="font-bold">OMEN</span>
-                <span className="font-light ml-1 text-slate-300">SECURE</span>
+                <span className="font-bold">SURAKSHA</span>
               </span>
             </Link>
             <p className="text-sm font-normal text-slate-300 leading-[1.7] max-w-sm">
@@ -161,7 +160,7 @@ export default function Footer({ onTriggerSOS }) {
 
         {/* Bottom Divider & Copyright Row */}
         <div className="mt-12 pt-6 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
-          <p>&copy; 2026 OMEN SECURE. All rights reserved.</p>
+          <p>&copy; 2026 SURAKSHA. All rights reserved.</p>
           <p>Durgapur Urban Women Safety Platform</p>
         </div>
       </div>

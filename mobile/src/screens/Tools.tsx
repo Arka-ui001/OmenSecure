@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   Screen,
   Heading,
+  Subheading,
   Copy,
   Button,
   Card,
@@ -47,7 +48,7 @@ export function ToolsScreen() {
         title="Trusted contacts"
         onPress={() => root.navigate("Contacts")}
       />
-      <Heading>Verified Area Alerts</Heading>
+      <Subheading>Verified area alerts</Subheading>
       <Copy muted>
         Only reports confirmed as Validated by the backend appear here. They are
         observations, not a prediction that other streets are safe.

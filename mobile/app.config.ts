@@ -1,7 +1,7 @@
 import type { ExpoConfig } from "expo/config";
 
 const config: ExpoConfig = {
-  name: "OMEN SECURE",
+  name: "SURAKSHA",
   slug: "omen-secure",
   version: "1.0.0",
   scheme: "omensecure",
@@ -18,7 +18,7 @@ const config: ExpoConfig = {
       NSLocationWhenInUseUsageDescription:
         "Use your actual location to plan walking routes and report hazards.",
       NSLocationAlwaysAndWhenInUseUsageDescription:
-        "During a journey you explicitly start, share GPS updates with OMEN SECURE when the screen is locked or you use another app. Stop the journey to stop monitoring.",
+        "During a journey you explicitly start, share GPS updates with SURAKSHA when the screen is locked or you use another app. Stop the journey to stop monitoring.",
     },
   },
   android: {
@@ -54,6 +54,8 @@ const config: ExpoConfig = {
       },
     ],
     ["expo-notifications", { defaultChannel: "journey-safety" }],
+    "./plugins/withWorkManagerProguard",
+    "./plugins/withCleartextTraffic",
   ],
   extra: { eas: { projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID } },
 };

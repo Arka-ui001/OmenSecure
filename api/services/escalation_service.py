@@ -64,7 +64,7 @@ def format_emergency_message(
     map_link = f"https://maps.google.com/?q={lat:.6f},{lon:.6f}"
     who = user.name or user.email
     return (
-        f"EMERGENCY ALERT from OMEN SECURE: {who} may need immediate help. "
+        f"EMERGENCY ALERT from SURAKSHA: {who} may need immediate help. "
         f"Last known GPS: {lat:.6f}, {lon:.6f} ({map_link}) at {ts_str}. "
         f"Reference: {journey.id if journey else 'standalone SOS'}. "
         + (f"Live location (private link): {live_url}" if live_url else "Live link unavailable; this is a last-known-location pin only.")

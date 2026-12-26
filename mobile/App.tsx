@@ -7,7 +7,7 @@ import {
 } from "@react-navigation/native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import * as Notifications from "expo-notifications";
 import { useFonts } from "expo-font";
@@ -15,19 +15,18 @@ import {
   House,
   Route,
   ShieldCheck,
-  Grid2X2,
-  BookOpen,
+  LifeBuoy,
   UserRound,
 } from "lucide-react-native";
 import type { RootStack, Tabs } from "./src/types";
 import { Brand, colors } from "./src/components/UI";
-import { AuthProvider } from "./src/state/Auth";
+import { AuthProvider, useAuth } from "./src/state/Auth";
 import { JourneyProvider, useJourney } from "./src/state/Journey";
 import { HomeScreen } from "./src/screens/Home";
 import { RoutesScreen } from "./src/screens/Routes";
 import { JourneyScreen, SafetyCheckScreen } from "./src/screens/Journey";
-import { ToolsScreen } from "./src/screens/Tools";
-import { ResourcesScreen, LegalScreen } from "./src/screens/Resources";
+import { SupportScreen } from "./src/screens/Support";
+import { LegalScreen } from "./src/screens/Resources";
 import { ProfileScreen } from "./src/screens/Profile";
 import { ContactsScreen } from "./src/screens/Contacts";
 import { HistoryScreen } from "./src/screens/History";
@@ -41,21 +40,32 @@ const icons = {
   Home: House,
   Routes: Route,
   Journey: ShieldCheck,
-  Tools: Grid2X2,
-  Resources: BookOpen,
+  Support: LifeBuoy,
   Profile: UserRound,
 };
 function MainTabs() {
+  const insets = useSafeAreaInsets();
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
         headerShown: false,
-        tabBarActiveTintColor: colors.blue,
+        tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.muted,
-        tabBarLabelStyle: { fontFamily: "Inter_600SemiBold", fontSize: 10 },
-        tabBarIcon: ({ color, size }) => {
+        tabBarStyle: {
+          backgroundColor: colors.paper,
+          borderTopWidth: 0,
+          elevation: 0,
+          paddingTop: 8,
+          paddingBottom: Math.max(8, insets.bottom),
+          height: 60 + Math.max(0, insets.bottom),
+        },
+        tabBarLabelStyle: {
+          fontFamily: "PlusJakartaSans_600SemiBold",
+          fontSize: 11,
+        },
+        tabBarIcon: ({ color }) => {
           const Icon = icons[route.name];
-          return <Icon size={size} color={color} strokeWidth={1.75} />;
+          return <Icon size={21} color={color} strokeWidth={2} />;
         },
       })}
     >
@@ -63,7 +73,7 @@ function MainTabs() {
       <Tab.Screen
         name="Routes"
         component={RoutesScreen}
-        options={{ title: "Safe Routes" }}
+        options={{ title: "Routes" }}
       />
       <Tab.Screen
         name="Journey"
@@ -71,17 +81,17 @@ function MainTabs() {
         options={{ title: "Journey" }}
       />
       <Tab.Screen
-        name="Tools"
-        component={ToolsScreen}
-        options={{ title: "Safety Tools" }}
+        name="Support"
+        component={SupportScreen}
+        options={{ title: "Support" }}
       />
-      <Tab.Screen name="Resources" component={ResourcesScreen} />
       <Tab.Screen name="Profile" component={ProfileScreen} />
     </Tab.Navigator>
   );
 }
 function SafetyNavigation() {
   const state = useJourney();
+  const auth = useAuth();
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (
@@ -97,8 +107,12 @@ function SafetyNavigation() {
   useEffect(() => {
     const open = (response: Notifications.NotificationResponse) => {
       const data = response.notification.request.content.data || {};
-      state.refresh().catch(() => {});
       if (!nav.isReady()) return;
+      if (!auth.user) {
+        nav.navigate("Main", { screen: "Profile" });
+        return;
+      }
+      state.refresh().catch(() => {});
       if (typeof data.report_id === "string") nav.navigate("Report");
       else if (typeof data.incident_id === "string")
         nav.navigate("SOS", { incidentId: data.incident_id });
@@ -124,7 +138,7 @@ function SafetyNavigation() {
       response.remove();
       received.remove();
     };
-  }, [ready, state.refresh]);
+  }, [ready, auth.user?.id, state.refresh]);
   return (
     <NavigationContainer
       ref={nav}
@@ -149,8 +163,7 @@ function SafetyNavigation() {
                 Home: "home",
                 Routes: "routes",
                 Journey: "journey",
-                Tools: "tools",
-                Resources: "resources",
+                Support: "support",
                 Profile: "profile",
               },
             },
@@ -165,22 +178,35 @@ function SafetyNavigation() {
     >
       <Stack.Navigator
         screenOptions={{
-          headerTitleStyle: { fontFamily: "Inter_600SemiBold" },
+          headerTitleStyle: { fontFamily: "PlusJakartaSans_700Bold" },
           headerTintColor: colors.ink,
+          headerShadowVisible: false,
+          headerStyle: { backgroundColor: colors.paper },
           contentStyle: { backgroundColor: colors.paper },
           headerRight: () => (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Open Emergency SOS"
               onPress={() => nav.navigate("SOS")}
-              style={{
+              style={({ pressed }) => ({
                 backgroundColor: colors.red,
-                borderRadius: 7,
-                paddingHorizontal: 13,
-                paddingVertical: 9,
-              }}
+                borderRadius: 22,
+                minWidth: 60,
+                minHeight: 44,
+                paddingHorizontal: 16,
+                paddingVertical: 8,
+                alignItems: "center",
+                justifyContent: "center",
+                opacity: pressed ? 0.85 : 1,
+              })}
             >
-              <Text style={{ fontFamily: "Inter_700Bold", color: "white" }}>
+              <Text
+                style={{
+                  fontFamily: "PlusJakartaSans_700Bold",
+                  fontSize: 13,
+                  color: "white",
+                }}
+              >
                 SOS
               </Text>
             </Pressable>
@@ -215,7 +241,7 @@ function SafetyNavigation() {
         <Stack.Screen
           name="Legal"
           component={LegalScreen}
-          options={{ title: "OMEN SECURE" }}
+          options={{ title: "SURAKSHA" }}
         />
         <Stack.Screen
           name="SafetyCheck"
@@ -232,10 +258,11 @@ function SafetyNavigation() {
 }
 export default function App() {
   const [loaded, error] = useFonts({
-    Inter_400Regular: require("@expo-google-fonts/inter/400Regular/Inter_400Regular.ttf"),
-    Inter_600SemiBold: require("@expo-google-fonts/inter/600SemiBold/Inter_600SemiBold.ttf"),
-    Inter_700Bold: require("@expo-google-fonts/inter/700Bold/Inter_700Bold.ttf"),
-    PlayfairDisplay_700Bold: require("@expo-google-fonts/playfair-display/700Bold/PlayfairDisplay_700Bold.ttf"),
+    PlusJakartaSans_400Regular: require("@expo-google-fonts/plus-jakarta-sans/400Regular/PlusJakartaSans_400Regular.ttf"),
+    PlusJakartaSans_500Medium: require("@expo-google-fonts/plus-jakarta-sans/500Medium/PlusJakartaSans_500Medium.ttf"),
+    PlusJakartaSans_600SemiBold: require("@expo-google-fonts/plus-jakarta-sans/600SemiBold/PlusJakartaSans_600SemiBold.ttf"),
+    PlusJakartaSans_700Bold: require("@expo-google-fonts/plus-jakarta-sans/700Bold/PlusJakartaSans_700Bold.ttf"),
+    PlusJakartaSans_800ExtraBold: require("@expo-google-fonts/plus-jakarta-sans/800ExtraBold/PlusJakartaSans_800ExtraBold.ttf"),
   });
   if (!loaded && !error)
     return (
@@ -247,7 +274,7 @@ export default function App() {
           justifyContent: "center",
         }}
       >
-        <Text>Loading OMEN SECURE…</Text>
+        <Text>Loading SURAKSHA…</Text>
       </View>
     );
   return (

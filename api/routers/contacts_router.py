@@ -70,7 +70,7 @@ def _issue_verification_otp(contact: EmergencyContact, *, enforce_cooldown: bool
     sms = get_sms_provider()
     res = sms.send_sms(
         contact.phone,
-        f"OMEN SECURE verification code: {otp}. Share this code to confirm your emergency contact status.",
+        f"SURAKSHA verification code: {otp}. Share this code to confirm your emergency contact status.",
     )
     return {
         "provider": res.provider_name,

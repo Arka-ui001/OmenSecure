@@ -11,6 +11,7 @@ export const secure = {
 };
 export const keys = {
   token: "omen.token",
+  userId: "omen.user.id",
   tracking: "omen.tracking",
   queue: "omen.gps.queue",
   health: "omen.monitor.health",

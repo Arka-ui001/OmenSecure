@@ -19,12 +19,13 @@ export async function api<T>(
   options: RequestInit = {},
   authenticated = true,
 ): Promise<T> {
-  if (
-    !/^https:\/\//.test(configured) &&
-    !(__DEV__ && /^http:\/\//.test(configured))
-  )
+  const isHttps = /^https:\/\//.test(configured);
+  const isLocalHttp = /^http:\/\/(127\.0\.0\.1|localhost|192\.168\.|10\.)/i.test(
+    configured,
+  );
+  if (!isHttps && !((__DEV__ || isLocalHttp) && /^http:\/\//.test(configured)))
     throw new Error(
-      "Configure EXPO_PUBLIC_API_URL with your reachable HTTPS backend origin.",
+      "Safety services are currently offline. You can still use emergency dialers (112 / 102) directly.",
     );
   const token = authenticated ? await secure.get(keys.token) : null;
   const controller = new AbortController();

@@ -1,10 +1,13 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
+import { useFocusEffect } from "@react-navigation/native";
 import type { Fix, Point, Hazard } from "../types";
 import {
   Screen,
   Heading,
+  Subheading,
   Copy,
   Button,
+  TextButton,
   Card,
   Field,
   Notice,
@@ -31,20 +34,22 @@ export function ReportScreen() {
   async function load() {
     setReports(await api<Hazard[]>("/api/reports/mine"));
   }
-  useEffect(() => {
-    if (user) load().catch((e: Error) => a.setMessage(e.message));
-  }, [user?.id]);
+  useFocusEffect(
+    useCallback(() => {
+      if (user) load().catch((e: Error) => a.setMessage(e.message));
+    }, [user?.id]),
+  );
   return (
     <Screen>
-      <Heading>Report a Street Hazard</Heading>
+      <Heading>Report a street hazard</Heading>
       <Notice text={a.message} />
       <Copy muted>
-        Choose actual GPS or tap the map. Reports enter the real administrative
-        review queue; submitting does not make them verified. This backend does
-        not support image uploads.
+        Use your current location or tap the map to mark the spot. Reports are
+        reviewed before appearing as verified area alerts.
       </Copy>
       <Button
-        title="Use actual GPS for report"
+        secondary
+        title="Use current location"
         onPress={() =>
           a.run(async () => {
             const point = await currentFix();
@@ -77,7 +82,7 @@ export function ReportScreen() {
         title={
           user
             ? "Submit hazard for review"
-            : "Sign in through Profile before submitting"
+            : "Sign in through Profile to submit"
         }
         disabled={!user || !pin || description.trim().length < 5}
         onPress={() =>
@@ -90,19 +95,25 @@ export function ReportScreen() {
             });
             setDescription("");
             a.setMessage(
-              `Report saved: ${result.status} (reference ${result.id})`,
+              `Report submitted for review (${result.status}).`,
             );
             await load();
           })
         }
       />
-      <Heading>Your report status</Heading>
-      <Button
-        secondary
-        title="Refresh report status"
-        disabled={!user}
-        onPress={() => a.run(load)}
-      />
+      <Subheading>Your reports</Subheading>
+      {user && (
+        <TextButton
+          title="Refresh report status"
+          onPress={() => a.run(load)}
+        />
+      )}
+      {user && !reports.length && (
+        <Copy muted>
+          You haven't submitted any reports yet. Reporting poorly lit streets or
+          hazards helps others plan safer routes.
+        </Copy>
+      )}
       {reports.map((r) => (
         <Card key={r.id}>
           <Copy>

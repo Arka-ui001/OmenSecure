@@ -98,8 +98,8 @@ def forgot_password(body: ForgotPassword, request: Request, db: Session = Depend
             try:
                 with httpx.Client(timeout=8) as client:
                     response = client.post(settings.email_webhook_url, headers=headers, json={
-                        'to': user.email, 'subject': 'Reset your OMEN SECURE password',
-                        'text': f'Your single-use reset code (expires in 15 minutes): {token}. Enter it in the OMEN SECURE app. If you did not request this, ignore it.'})
+                        'to': user.email, 'subject': 'Reset your SURAKSHA password',
+                        'text': f'Your single-use reset code (expires in 15 minutes): {token}. Enter it in the SURAKSHA app. If you did not request this, ignore it.'})
                     response.raise_for_status()
                 db.commit()
             except Exception:
@@ -242,7 +242,7 @@ def sos(body: EmergencyCreate, user: User = Depends(get_current_user), db: Sessi
         db.add(incident)
         db.flush()
         execute_escalation(db, None, incident)
-        enqueue_push(db, user.id, 'Emergency escalation', 'Open OMEN SECURE to check provider status.', {'incident_id': incident.id, 'type': 'SOS'})
+        enqueue_push(db, user.id, 'Emergency escalation', 'Open SURAKSHA to check provider status.', {'incident_id': incident.id, 'type': 'SOS'})
         db.commit()
     return _incident_response(db, incident)
 
@@ -383,12 +383,12 @@ def delete_account(body: AccountDeleteRequest, user: User = Depends(get_current_
 @router.get('/resources')
 def resources():
     return {'legal': {
-                'terms': ['OMEN SECURE provides comparative environmental risk evaluations and walking routes using OpenStreetMap data. It is not a guarantee of safety.', 'In immediate danger, contact emergency services directly: 112 (Police), 102 (Ambulance), or 1091 (Women Helpline). App notifications and contact calling depend on permissions, connectivity and external providers.', 'Community reports enter an administrative review queue. Do not submit fraudulent, defamatory or personally identifying content.', 'Background monitoring may be interrupted by force-stop, disabled GPS, revoked permissions, battery restrictions or operating-system policies.'],
+                'terms': ['SURAKSHA provides comparative environmental risk evaluations and walking routes using OpenStreetMap data. It is not a guarantee of safety.', 'In immediate danger, contact emergency services directly: 112 (Police), 102 (Ambulance), or 1091 (Women Helpline). App notifications and contact calling depend on permissions, connectivity and external providers.', 'Community reports enter an administrative review queue. Do not submit fraudulent, defamatory or personally identifying content.', 'Background monitoring may be interrupted by force-stop, disabled GPS, revoked permissions, battery restrictions or operating-system policies.'],
                 'privacy': ['Route comparisons are processed by the server. During an explicitly started journey, timestamped GPS readings and closed incident coordinates are retained for up to the configured retention period (default 30 days) and then purged.', 'Hazard reports are associated with the signed-in submitter so that they can view status. Public area alerts exclude account identifiers. Administrators can review report contents.', 'Emergency SMS/voice providers process contact phone numbers and alert contents via a transactional delivery outbox. Provider acceptance is not proof of delivery without provider status callbacks. A private live link grants location access until the incident ends or the link expires; anyone you forward it to can use it.', 'Native maps use the device map provider. Push tokens are stored for notification delivery. Lock-screen alerts do not contain GPS coordinates. Disabling push does not cancel server-side SMS escalation.', 'You can export your account data or permanently delete your account (after ending any active journey or emergency) from Profile. Validated public area alerts are anonymized rather than linked to your deleted account. Already-sent external notifications cannot be recalled. No legal compliance certification or guaranteed emergency response is claimed.']},
             'helplines': [{'label': 'Emergency Helpline (Police)', 'number': '112'},
                          {'label': 'Medical Assistance (Ambulance)', 'number': '102'},
                          {'label': 'Women Helpline', 'number': '1091'}],
-            'notice': 'These are the existing website helplines. OMEN SECURE does not replace emergency services.',
+            'notice': 'These are the existing website helplines. SURAKSHA does not replace emergency services.',
             'terms_path': '/terms', 'privacy_path': '/privacy'}
 
 

@@ -40,6 +40,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       { method: "POST", body: JSON.stringify(body) },
       false,
     );
+    const previousUserId = await secure.get(keys.userId);
+    if (previousUserId && previousUserId !== result.user.id) {
+      await stopTracking().catch(() => {});
+      await secure.remove(keys.emergency);
+      await secure.remove(keys.queue);
+      await secure.remove(keys.device);
+    }
+    await secure.set(keys.userId, result.user.id);
     await secure.set(keys.token, result.access_token);
     setUser(result.user);
     setMessage("");

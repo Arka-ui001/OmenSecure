@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { Alert } from "react-native";
+import { Alert, Linking, Pressable, Text, View } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
+import * as Location from "expo-location";
+import { MapPin, Navigation } from "lucide-react-native";
 import type {
   Tabs,
   Fix,
@@ -14,16 +16,21 @@ import type {
 import {
   Screen,
   Heading,
+  Subheading,
   Copy,
   Button,
+  TextButton,
   Card,
   Field,
   Consent,
   Notice,
+  Rule,
+  colors,
   useAction,
 } from "../components/UI";
 import { JourneyMap } from "../components/JourneyMap";
 import { api, post } from "../services/api";
+import { secure } from "../services/storage";
 import {
   currentFix,
   requestMonitoringPermission,
@@ -32,40 +39,94 @@ import {
 import { registerPush } from "../services/notifications";
 import { useAuth } from "../state/Auth";
 import { useJourney } from "../state/Journey";
+
+const RECENT_KEY = "omen.recent.places";
+type Place = { lat: number; lon: number; display_name: string };
+
 export function RoutesScreen() {
-  const { user } = useAuth(),
-    state = useJourney(),
-    tabs = useNavigation<BottomTabNavigationProp<Tabs>>(),
-    action = useAction();
-  const [fix, setFix] = useState<Fix | null>(null),
-    [dest, setDest] = useState<Point | null>(null),
-    [label, setLabel] = useState(""),
-    [query, setQuery] = useState(""),
-    [results, setResults] = useState<
-      { lat: number; lon: number; display_name: string }[]
-    >([]),
-    [routes, setRoutes] = useState<Route[]>([]),
-    [selected, setSelected] = useState(0),
-    [monitor, setMonitor] = useState(false),
-    [escalate, setEscalate] = useState(false),
-    [readiness, setReadiness] = useState<Readiness | null>(null);
+  const { user } = useAuth();
+  const state = useJourney();
+  const tabs = useNavigation<BottomTabNavigationProp<Tabs>>();
+  const action = useAction();
+
+  const [fix, setFix] = useState<Fix | null>(null);
+  const [dest, setDest] = useState<Point | null>(null);
+  const [label, setLabel] = useState("");
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<Place[]>([]);
+  const [recent, setRecent] = useState<Place[]>([]);
+  const [routes, setRoutes] = useState<Route[]>([]);
+  const [selected, setSelected] = useState(0);
+  const [monitor, setMonitor] = useState(false);
+  const [escalate, setEscalate] = useState(false);
+  const [readiness, setReadiness] = useState<Readiness | null>(null);
+
   useEffect(() => {
     api<Readiness>("/api/journey-readiness", {}, false)
       .then(setReadiness)
       .catch(() => {});
+    secure
+      .get(RECENT_KEY)
+      .then((raw) => {
+        if (raw) setRecent(JSON.parse(raw));
+      })
+      .catch(() => {});
+    Location.getForegroundPermissionsAsync()
+      .then(async (perm) => {
+        if (perm.granted) return currentFix();
+        if (perm.canAskAgain) {
+          const asked = await Location.requestForegroundPermissionsAsync();
+          if (asked.granted) return currentFix();
+        }
+        return null;
+      })
+      .then((point) => {
+        if (point) setFix(point);
+      })
+      .catch(() => {});
   }, []);
+
   function choose(point: Point, name = "Pinned destination") {
     setDest(point);
     setLabel(name);
     setRoutes([]);
     setResults([]);
+    if (name !== "Pinned destination") {
+      const next = [
+        { lat: point.latitude, lon: point.longitude, display_name: name },
+        ...recent.filter((r) => r.display_name !== name),
+      ].slice(0, 4);
+      setRecent(next);
+      secure.set(RECENT_KEY, JSON.stringify(next)).catch(() => {});
+    }
   }
+
+  async function searchPlaces() {
+    const data = await api<{ results: Place[] }>(
+      `/api/geocode?q=${encodeURIComponent(query.trim())}`,
+      {},
+      false,
+    );
+    setResults(data.results);
+    if (!data.results.length) {
+      action.setMessage(
+        "No matching places found. Try a nearby landmark or pin a spot on the map.",
+      );
+    }
+  }
+
   async function compare() {
-    if (!fix || !dest)
-      throw new Error("Get your current GPS and choose a destination.");
+    if (!dest) {
+      throw new Error("Choose a destination first.");
+    }
+    let origin = fix;
+    if (!origin) {
+      origin = await currentFix();
+      setFix(origin);
+    }
     const bundle = await post<{ routes: Route[] }>("/safe-routes", {
-      start_lat: fix.latitude,
-      start_lon: fix.longitude,
+      start_lat: origin.latitude,
+      start_lon: origin.longitude,
       end_lat: dest.latitude,
       end_lon: dest.longitude,
       hour: new Date().getHours(),
@@ -78,27 +139,44 @@ export function RoutesScreen() {
       ),
     );
   }
+
   async function start() {
     if (!user) {
       tabs.navigate("Profile");
       return;
     }
-    if (!dest || !routes[selected] || !monitor || !escalate)
+    if (!dest || !routes[selected] || !monitor || !escalate) {
       throw new Error(
-        "Choose a route and authorize monitoring and escalation.",
+        "Select a route and confirm both journey permissions before starting.",
       );
+    }
     if (state.journey) {
       tabs.navigate("Journey");
       throw new Error(
-        "An existing journey must be resumed, completed or cancelled.",
+        "You already have an active journey. Complete or cancel it before starting a new one.",
       );
     }
-    const contacts = await api<Contact[]>("/api/contacts");
-    if (!contacts.some((c) => c.verified && c.notification_enabled))
-      throw new Error(
-        "Add and verify at least one emergency contact in Profile before starting.",
-      );
-    await requestMonitoringPermission();
+    if (readiness?.sms_ready) {
+      const contacts = await api<Contact[]>("/api/contacts");
+      if (!contacts.some((c) => c.verified && c.notification_enabled)) {
+        throw new Error(
+          "Add and verify at least one trusted contact in Support before starting a journey.",
+        );
+      }
+    }
+    try {
+      await requestMonitoringPermission();
+    } catch (permErr) {
+      const msg =
+        permErr instanceof Error
+          ? permErr.message
+          : "Background location permission is required.";
+      Alert.alert("Location permission needed", msg, [
+        { text: "Cancel", style: "cancel" },
+        { text: "Open Settings", onPress: () => Linking.openSettings() },
+      ]);
+      throw permErr;
+    }
     const actual = await currentFix();
     setFix(actual);
     const created = await post<Journey>("/api/journeys", {
@@ -125,122 +203,261 @@ export function RoutesScreen() {
       await registerPush();
     } catch (e) {
       Alert.alert(
-        "Push alerts need attention",
-        e instanceof Error ? e.message : "Push is unavailable.",
+        "Notifications need attention",
+        e instanceof Error
+          ? e.message
+          : "Turn on notifications in Settings to receive check-in alerts.",
       );
     }
     tabs.navigate("Journey");
   }
+
   return (
     <Screen>
-      <Heading>Safe Routes</Heading>
-      <Copy muted>
-        Compare real walking routes. Risk scores are environmental estimates,
-        not verified promises of safety. Tap the native map to choose a
-        destination.
-      </Copy>
-      <Notice text={action.message} />
-      {readiness &&
-        (!readiness.sms_ready ||
-          !readiness.live_sharing_ready ||
-          !readiness.push_enabled) && (
-          <Notice text="Some emergency services are not configured on this backend. Check Profile permissions and contact delivery before relying on monitoring." />
-        )}
-      <Button
-        title={fix ? "Refresh my actual GPS" : "Use my current location"}
-        onPress={() => action.run(async () => setFix(await currentFix()))}
-      />
-      <Field label="Search destination" value={query} onChangeText={setQuery} />
-      <Button
-        title="Find destination"
-        secondary
-        disabled={query.trim().length < 2}
-        onPress={() =>
-          action.run(async () => {
-            const data = await api<{ results: typeof results }>(
-              `/api/geocode?q=${encodeURIComponent(query.trim())}`,
-            );
-            setResults(data.results);
-            if (!data.results.length)
-              action.setMessage(
-                "No matching places. Try another address or pin the map.",
-              );
-          })
-        }
-      />
-      {results.map((r, i) => (
-        <Button
-          key={i}
-          secondary
-          title={r.display_name}
-          onPress={() =>
-            choose({ latitude: r.lat, longitude: r.lon }, r.display_name)
-          }
+      <View style={{ gap: 4 }}>
+        <Heading>Plan a safer route</Heading>
+        <Copy muted>
+          Compare walking routes by lighting, active areas, transit access, and
+          nearby help.
+        </Copy>
+      </View>
+
+      {action.message ? (
+        <Notice
+          text={action.message}
+          tone="warn"
+          actionLabel={fix && dest ? "Retry" : undefined}
+          onAction={fix && dest ? () => action.run(compare) : undefined}
         />
-      ))}
+      ) : null}
+
+      {readiness && (!readiness.sms_ready || !readiness.live_sharing_ready) && (
+        <Notice
+          text="Automatic SMS alerts are not active right now. You can still compare routes and dial 112 directly in an emergency."
+          tone="info"
+        />
+      )}
+
+      <Card>
+        <Field
+          label="Where are you heading?"
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search street, metro station, or landmark"
+        />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 16 }}>
+          <View style={{ flex: 1 }}>
+            <Button
+              title="Search places"
+              secondary
+              disabled={query.trim().length < 2}
+              onPress={() => action.run(searchPlaces)}
+            />
+          </View>
+          <TextButton
+            title={fix ? "Update location" : "Use current location"}
+            onPress={() =>
+              action.run(async () => {
+                const perm = await Location.requestForegroundPermissionsAsync();
+                if (!perm.granted && !perm.canAskAgain) {
+                  await Linking.openSettings();
+                  return;
+                }
+                setFix(await currentFix());
+              })
+            }
+          />
+        </View>
+
+        {results.length > 0 && (
+          <View style={{ borderTopWidth: 1, borderTopColor: colors.line }}>
+            {results.map((r, i) => (
+              <Pressable
+                key={`${r.display_name}-${i}`}
+                accessibilityRole="button"
+                onPress={() =>
+                  choose({ latitude: r.lat, longitude: r.lon }, r.display_name)
+                }
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 10,
+                  minHeight: 48,
+                  paddingVertical: 10,
+                  borderBottomWidth: 1,
+                  borderBottomColor: colors.line,
+                  opacity: pressed ? 0.65 : 1,
+                })}
+              >
+                <MapPin size={16} color={colors.blue} />
+                <Text
+                  style={{
+                    flex: 1,
+                    fontFamily: "PlusJakartaSans_400Regular",
+                    fontSize: 13,
+                    color: colors.ink,
+                  }}
+                >
+                  {r.display_name}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+
+        {!results.length && recent.length > 0 && (
+          <View style={{ gap: 4, paddingTop: 4 }}>
+            <Copy muted style={{ fontSize: 12 }}>
+              Recent places
+            </Copy>
+            {recent.map((r) => (
+              <Pressable
+                key={r.display_name}
+                accessibilityRole="button"
+                onPress={() =>
+                  choose({ latitude: r.lat, longitude: r.lon }, r.display_name)
+                }
+                style={{ minHeight: 44, justifyContent: "center" }}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    fontFamily: "PlusJakartaSans_600SemiBold",
+                    fontSize: 13,
+                    color: colors.blue,
+                  }}
+                >
+                  {r.display_name}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </Card>
+
       <JourneyMap
         position={fix}
         destination={dest}
         route={routes[selected]}
         onDestination={(point) => choose(point)}
       />
+
       {dest && (
-        <Copy>
-          Destination: {label} ({dest.latitude.toFixed(5)},{" "}
-          {dest.longitude.toFixed(5)})
+        <Copy style={{ fontSize: 13 }}>
+          Selected destination: <Text style={{ fontFamily: "PlusJakartaSans_600SemiBold" }}>{label}</Text>
         </Copy>
       )}
+
       <Button
-        disabled={!fix || !dest}
-        title="Calculate and compare routes"
+        disabled={!dest}
+        title="Compare walking routes"
         onPress={() => action.run(compare)}
       />
-      {routes.map((r, i) => (
-        <Card key={r.label}>
-          <Copy>
-            {r.label === "shortest"
-              ? "Shortest distance"
-              : "Lower predicted risk"}{" "}
-            · {((r.total_distance_m || 0) / 1000).toFixed(2)} km ·{" "}
-            {Math.ceil(r.estimated_duration_s / 60)} min
+
+      {routes.map((r, i) => {
+        const isLowerRisk = r.label === "lower_predicted_risk";
+        const isSelected = selected === i;
+        return (
+          <Card
+            key={r.label || String(i)}
+            style={
+              isSelected
+                ? { borderColor: colors.blue, borderWidth: 1.5 }
+                : undefined
+            }
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Navigation
+                  size={16}
+                  color={isLowerRisk ? colors.blue : colors.muted}
+                />
+                <Subheading>
+                  {isLowerRisk ? "Lower-risk route" : "Shortest route"}
+                </Subheading>
+              </View>
+              <Text
+                style={{
+                  fontFamily: "PlusJakartaSans_600SemiBold",
+                  fontSize: 13,
+                  color: colors.ink,
+                }}
+              >
+                {Math.ceil(r.estimated_duration_s / 60)} min ·{" "}
+                {((r.total_distance_m || 0) / 1000).toFixed(2)} km
+              </Text>
+            </View>
+            <Copy muted>
+              {isLowerRisk
+                ? "Favors better-lit main roads, active areas, transit access, and nearby help."
+                : "Shortest walking distance. May pass through quieter or less-lit stretches."}
+            </Copy>
+            <Rule />
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <Copy muted style={{ fontSize: 12 }}>
+                Environmental risk estimate:{" "}
+                {Math.round(r.mean_predicted_risk * 100)}/100
+              </Copy>
+              <TextButton
+                title={isSelected ? "Selected" : "Choose this route"}
+                onPress={() => setSelected(i)}
+              />
+            </View>
+          </Card>
+        );
+      })}
+
+      {routes.length > 0 && (
+        <Card>
+          <Subheading>Start live journey</Subheading>
+          <Consent
+            label="Share my location while walking, including when my screen is locked."
+            value={monitor}
+            onChange={setMonitor}
+          />
+          <Consent
+            label="Alert my verified trusted contacts if I ask for help or miss a safety check-in."
+            value={escalate}
+            onChange={setEscalate}
+          />
+          <Copy muted style={{ fontSize: 12, lineHeight: 18 }}>
+            A persistent notification will appear while sharing is active. You
+            can stop sharing at any time.
           </Copy>
-          <Copy muted>
-            Comparative risk index: {Math.round(r.mean_predicted_risk * 100)}
-            /100
-          </Copy>
+          <Notice text={action.message} tone="warn" />
           <Button
-            title={selected === i ? "Selected route" : "Select this route"}
-            secondary={selected !== i}
-            onPress={() => setSelected(i)}
+            title={
+              user ? "Start journey" : "Sign in to start a journey"
+            }
+            disabled={!!user && (!monitor || !escalate)}
+            onPress={() =>
+              action.run(async () => {
+                try {
+                  await start();
+                } catch (err) {
+                  Alert.alert(
+                    "Could not start journey",
+                    err instanceof Error ? err.message : "Please try again.",
+                  );
+                  throw err;
+                }
+              })
+            }
           />
         </Card>
-      ))}
-      <Card>
-        <Heading>Start Safe Journey</Heading>
-        <Consent
-          label="I authorize location monitoring, including when locked or using another app, for this journey."
-          value={monitor}
-          onChange={setMonitor}
-        />
-        <Consent
-          label="I authorize automatic contact SMS and supported trusted-contact calling if I report danger or miss a server safety deadline."
-          value={escalate}
-          onChange={setEscalate}
-        />
-        <Copy muted>
-          Android shows a persistent location notification. Choose Always /
-          Allow all the time when asked. Force-stop, disabled GPS, revoked
-          permissions, battery restrictions or connectivity loss can interrupt
-          updates. Background permission is requested only when you press Start.
-        </Copy>
-        <Button
-          title={
-            user ? "Confirm & Start Safe Journey" : "Sign in to start a journey"
-          }
-          disabled={!!user && (!monitor || !escalate || !routes.length)}
-          onPress={() => action.run(start)}
-        />
-      </Card>
+      )}
     </Screen>
   );
 }

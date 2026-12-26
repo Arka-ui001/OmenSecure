@@ -13,7 +13,7 @@ export default function PrivacyPage() {
             </div>
             <div>
               <h1 className="text-2xl font-semibold tracking-[-0.025em] text-slate-900">Privacy Policy</h1>
-              <p className="text-xs font-normal text-slate-500">OMEN SECURE Data Handling and DPDP Alignment</p>
+              <p className="text-xs font-normal text-slate-500">SURAKSHA Data Handling and DPDP Alignment</p>
             </div>
           </div>
           <Link

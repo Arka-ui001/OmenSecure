@@ -83,7 +83,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="OMEN SECURE - Urban Women Safety Intelligence API",
+    title="SURAKSHA - Urban Women Safety Intelligence API",
     version="0.3.0",
     description="Safe Journey Monitoring, risk-aware routing, emergency escalation, and incident reporting.",
     lifespan=lifespan,

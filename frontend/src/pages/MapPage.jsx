@@ -1404,7 +1404,7 @@ export default function MapPage({ onTriggerSOS }) {
           <div className="max-w-sm w-full bg-slate-900 border border-slate-700 rounded-lg p-6 shadow-2xl space-y-4">
             <div className="flex justify-between items-center">
               <h3 className="text-sm font-bold text-white">
-                {authMode === 'login' ? 'Sign In to OMEN SECURE' : 'Create Safety Account'}
+                {authMode === 'login' ? 'Sign In to SURAKSHA' : 'Create Safety Account'}
               </h3>
               <button onClick={() => setShowAuthModal(false)} className="text-slate-400 hover:text-white cursor-pointer">
                 <X className="w-4 h-4" />
